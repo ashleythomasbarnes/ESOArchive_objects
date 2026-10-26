@@ -11,6 +11,12 @@ from .pipeline import Pipeline
 from .reports import export_run
 from .resolution import rebuild_best_objects
 
+DEFAULT_TARGET_KEYWORDS_DB = (
+    Path(__file__).resolve().parents[2]
+    / "input"
+    / "targetkeywords_allp3spectra_20261014T162800Z.sqlite"
+)
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -28,6 +34,21 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--database", default="output/eso_object_types.sqlite")
     run.add_argument("--output-dir", default="output")
     run.add_argument("--resume-run")
+    positions = run.add_mutually_exclusive_group()
+    positions.add_argument(
+        "--target-keywords-db",
+        default=str(DEFAULT_TARGET_KEYWORDS_DB),
+        help=(
+            "Prepared TELTARG SQLite (input/README.md); its corrected J2000 "
+            "positions replace ObsCore s_ra/s_dec as search centres when usable "
+            "(default: %(default)s)"
+        ),
+    )
+    positions.add_argument(
+        "--tap-only",
+        action="store_true",
+        help="Search at ObsCore s_ra/s_dec only, ignoring TELTARG positions",
+    )
     run.add_argument(
         "--eso-endpoint", default="https://archive.eso.org/tap_obs"
     )
@@ -61,6 +82,9 @@ def run_command(args: argparse.Namespace) -> int:
         eso_endpoint=args.eso_endpoint,
         simbad_endpoint=args.simbad_endpoint,
         output_dir=args.output_dir,
+        target_keywords_db=(
+            None if args.tap_only else str(Path(args.target_keywords_db).resolve())
+        ),
     )
     database = Database(args.database)
     try:

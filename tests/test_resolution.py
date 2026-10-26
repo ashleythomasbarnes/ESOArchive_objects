@@ -559,7 +559,7 @@ def test_schema_v1_database_is_migrated_in_place(tmp_path) -> None:
             "morphological_type",
             "aliases_retrieved_at",
         } <= object_columns
-        assert database.connection.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert database.connection.execute("PRAGMA user_version").fetchone()[0] == 4
     finally:
         database.close()
 

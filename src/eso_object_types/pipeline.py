@@ -17,6 +17,7 @@ from .models import BatchResult, Observation, RunConfig, SearchTarget
 from .reports import build_summary, export_run
 from .resolution import rebuild_best_objects, target_name_variants
 from .services import EsoClient, SimbadClient
+from .teltarg import apply_teltarg, load_teltarg_positions
 
 
 def new_run_id() -> str:
@@ -37,6 +38,11 @@ def observation_from_row(row: Any) -> Observation:
         instrument_name=row["instrument_name"],
         access_url=row["access_url"],
         healpix_order10=int(row["healpix_order10"]),
+        search_ra_deg=row["search_ra_deg"],
+        search_dec_deg=row["search_dec_deg"],
+        position_source=row["position_source"],
+        teltarg_status=row["teltarg_status"],
+        teltarg_offset_arcsec=row["teltarg_offset_arcsec"],
     )
 
 
@@ -141,6 +147,25 @@ class Pipeline:
                 raise RuntimeError(
                     f"ESO returned {len(observations)} rows, expected "
                     f"{self.config.limit}"
+                )
+            if self.config.target_keywords_db:
+                positions = load_teltarg_positions(
+                    self.config.target_keywords_db,
+                    (observation.eso_dp_id for observation in observations),
+                )
+                observations = apply_teltarg(observations, positions)
+                teltarg_count = sum(
+                    observation.position_source == "teltarg"
+                    for observation in observations
+                )
+                logger.info(
+                    "teltarg_applied",
+                    (
+                        f"Using TELTARG positions for {teltarg_count} observations; "
+                        f"{len(observations) - teltarg_count} fall back to ObsCore"
+                    ),
+                    teltarg_used=teltarg_count,
+                    tap_fallback=len(observations) - teltarg_count,
                 )
             elapsed = time.monotonic() - started
             self.database.complete_eso_call(
@@ -298,8 +323,8 @@ class Pipeline:
             if not original:
                 continue
             key = (
-                observation.target_name.strip(), observation.ra_deg,
-                observation.dec_deg, observation.search_radius_deg,
+                observation.target_name.strip(), observation.search_ra_deg,
+                observation.search_dec_deg, observation.search_radius_deg,
             )
             grouped.setdefault(key, []).append(observation.eso_dp_id)
         targets = [

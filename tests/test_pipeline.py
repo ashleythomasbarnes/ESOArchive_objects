@@ -3,6 +3,8 @@ from __future__ import annotations
 import csv
 import json
 
+import pytest
+
 from eso_object_types.database import Database
 from eso_object_types.geometry import healpix_order10
 from eso_object_types.models import (
@@ -389,5 +391,69 @@ def test_name_fallback_is_low_confidence_and_resumable(tmp_path) -> None:
         assert database.connection.execute(
             "SELECT count(*) FROM observation_objects"
         ).fetchone()[0] == 2
+    finally:
+        database.close()
+
+
+def test_teltarg_positions_are_primary_search_centres(tmp_path) -> None:
+    from test_teltarg import make_teltarg_database
+
+    class RecordingSimbad(FakeSimbad):
+        centres: list[tuple[float, float]] = []
+
+        def query_batch(self, targets):
+            type(self).centres.extend((t.ra_deg, t.dec_deg) for t in targets)
+            return super().query_batch(targets)
+
+    FakeEso.calls = 0
+    RecordingSimbad.centres = []
+    teltarg_path = tmp_path / "teltarg.sqlite"
+    make_teltarg_database(
+        teltarg_path,
+        [
+            ("ESO-0", 10.0005, -20.0, "already_j2000"),
+            ("ESO-1", None, None, "missing_coordinates"),
+        ],
+    )
+    database = Database(tmp_path / "teltarg_run.sqlite")
+    config = RunConfig(
+        limit=3,
+        retries=1,
+        output_dir=str(tmp_path / "output"),
+        target_keywords_db=str(teltarg_path),
+    )
+    try:
+        pipeline = Pipeline(
+            database, config, eso_factory=FakeEso, simbad_factory=RecordingSimbad,
+            sleep=lambda _: None, random_source=lambda: 0.0,
+        )
+        run_id, code, summary = pipeline.run()
+        assert code == 0
+        assert sorted(RecordingSimbad.centres) == [
+            (10.0005, -20.0), (11.0, -20.0), (12.0, -20.0)
+        ]
+        assert summary["position_source.teltarg"] == 1
+        assert summary["position_source.tap"] == 2
+        rows = {row["eso_dp_id"]: row for row in database.connection.execute(
+            "SELECT * FROM observations"
+        )}
+        assert rows["ESO-0"]["position_source"] == "teltarg"
+        assert rows["ESO-0"]["ra_deg"] == 10.0  # ObsCore position retained.
+        assert rows["ESO-0"]["teltarg_offset_arcsec"] == pytest.approx(1.69, abs=0.01)
+        assert rows["ESO-1"]["position_source"] == "tap"
+        assert rows["ESO-1"]["search_ra_deg"] == 11.0
+
+        # Resume reuses the stored choice without re-reading TELTARG or ESO.
+        _, code, _ = pipeline.run(resume_run=run_id)
+        assert code == 0
+        assert FakeEso.calls == 1
+
+        with (tmp_path / "output" / run_id / "observation_best_objects.csv").open(
+            newline="", encoding="utf-8"
+        ) as stream:
+            exported = {row["eso_dp_id"]: row for row in csv.DictReader(stream)}
+        assert exported["ESO-0"]["position_source"] == "teltarg"
+        assert exported["ESO-0"]["teltarg_status"] == "already_j2000"
+        assert exported["ESO-2"]["position_source"] == "tap"
     finally:
         database.close()

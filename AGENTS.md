@@ -10,20 +10,22 @@ documentation when behaviour changes.
 
 - This is an experimental, **SIMBAD-only**, metadata enrichment pipeline for ESO
   reduced spectra. It does not download spectra or establish a detection.
-- `eso-object-types run` obtains its input online from ESO ObsCore. It has no
-  local CSV/SQLite input option. `--database` names the enrichment **output**.
+- `eso-object-types run` obtains its sample online from ESO ObsCore.
+  `--database` names the enrichment **output**. The only local input is the
+  read-only prepared TELTARG SQLite, used by default from `input/`
+  (`--target-keywords-db PATH` overrides; `--tap-only` disables it).
 - `input/prepare_target_database.py` is an independent, offline CSV-to-SQLite
   preparer. It must remain self-contained, without imports from or changes to
-  the enrichment package unless integration is explicitly requested.
-- The prepared target database is **not connected to the main pipeline**.
-  `--limit 2000000` selects ESO ObsCore rows; it does not read two million rows
-  from `input/`. Do not imply these are the same sample or coordinate system.
+  the enrichment package.
+- The prepared target database only supplies search centres (`teltarg.py`), by
+  `dp_id` join. `--limit 2000000` still selects ESO ObsCore rows; it does not
+  read two million rows from `input/`.
 - Preserve original inputs, existing databases, run directories and logs. Do not
   silently migrate old NED-enabled results, delete failed runs, or rebuild the
   prepared database to diagnose an enrichment failure. The constructor rejects
   incompatible best-object schemas; use a fresh output database.
 - Some compatible SIMBAD-only columns are migrated by `Database`; the current
-  enrichment schema uses `PRAGMA user_version=3`. The independent input database
+  enrichment schema uses `PRAGMA user_version=4`. The independent input database
   uses its own conversion metadata, not that schema version.
 
 ## Setup and validation
@@ -51,6 +53,7 @@ tests; never point fixtures at the user's real output.
 | `src/eso_object_types/cli.py`, `models.py` | Commands, defaults, configuration validation. |
 | `services.py` | ESO/SIMBAD ADQL, TAP adapters, result mapping. |
 | `geometry.py` | Coordinate checks, cone radius, position consolidation, hashes, HEALPix. |
+| `teltarg.py` | Read-only TELTARG lookup; chooses TELTARG or ObsCore search centre. |
 | `pipeline.py` | Stage order, retries, cached completion, resume, run status. |
 | `database.py` | Schema, transactions, upserts, alias cache, service-call records. |
 | `resolution.py`, `taxonomy.py` | Best-object ranking and classification, both currently `v2`. |
@@ -71,7 +74,16 @@ metadata churn.
   non-NULL `s_ra`/`s_dec`, ordered by `dp_id`, with `TOP <limit>`. Retrieval is one
   synchronous `TAPService.search`, without explicit `MAXREC` or paging. The
   pipeline requires exactly the requested row count before continuing.
-- Search positions use ObsCore `s_ra`/`s_dec` as ICRS and a cone radius
+- By default (not `--tap-only`), the cone centre is the TELTARG `ra_j2000_deg`/
+  `dec_j2000_deg` for that `dp_id` (first usable row; FK5 J2000 used as ICRS,
+  a sub-0.1 arcsec difference); otherwise ObsCore `s_ra`/`s_dec`. The choice is
+  stored per observation as `position_source` (`teltarg`/`tap`) with
+  `search_ra_deg`/`search_dec_deg`, `teltarg_status` and
+  `teltarg_offset_arcsec`. `ra_deg`/`dec_deg` always keep the ObsCore position.
+  It is fixed when the ESO sample is saved and reused on resume; runs saved
+  before TELTARG support resume as TAP-only. A missing TELTARG file fails
+  validation (exit 2) instead of falling back silently.
+- With `--tap-only`, search positions use ObsCore `s_ra`/`s_dec` as ICRS and a cone radius
   `max(s_fov/2, min_radius_arcsec/3600)` in degrees. Missing/invalid `s_fov`
   uses the minimum. `s_region` is stored but not used for matching. Consolidation
   keys format coordinates and radius to 12 decimal places.

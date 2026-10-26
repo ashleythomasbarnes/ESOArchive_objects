@@ -3,7 +3,11 @@
 This directory is a standalone preprocessing step. It needs Python 3.11+,
 Astropy 6.1+ and NumPy, with no imports from either ESO package and no network
 queries. It preserves the supplied CSV and prepares an independent SQLite file.
-The main ESO Objects package is **not yet connected** to this database.
+By default, `eso-object-types run` reads
+`targetkeywords_allp3spectra_20261014T162800Z.sqlite` from this directory: it
+opens it read-only and uses `ra_j2000_deg`/`dec_j2000_deg` as SIMBAD search
+centres by `dp_id`. `--target-keywords-db` selects another file; `--tap-only`
+disables it.
 
 For the main pipeline's large-trial launch and recovery instructions, see
 [../docs/first_2m_run.md](../docs/first_2m_run.md). Its `--database` option is a

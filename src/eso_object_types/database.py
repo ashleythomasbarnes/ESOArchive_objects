@@ -41,6 +41,11 @@ CREATE TABLE IF NOT EXISTS observations (
     instrument_name TEXT,
     access_url TEXT,
     healpix_order10 INTEGER NOT NULL,
+    search_ra_deg REAL,
+    search_dec_deg REAL,
+    position_source TEXT NOT NULL DEFAULT 'tap',
+    teltarg_status TEXT,
+    teltarg_offset_arcsec REAL,
     updated_at TEXT NOT NULL
 );
 
@@ -210,6 +215,13 @@ class Database:
 
     def _migrate_schema(self) -> None:
         migrations = {
+            "observations": {
+                "search_ra_deg": "REAL",
+                "search_dec_deg": "REAL",
+                "position_source": "TEXT NOT NULL DEFAULT 'tap'",
+                "teltarg_status": "TEXT",
+                "teltarg_offset_arcsec": "REAL",
+            },
             "observation_objects": {
                 "match_method": "TEXT NOT NULL DEFAULT 'position'",
             },
@@ -230,7 +242,16 @@ class Database:
                     self.connection.execute(
                         f"ALTER TABLE {table} ADD COLUMN {column} {declaration}"
                     )
-        self.connection.execute("PRAGMA user_version = 3")
+        if self.connection.execute("PRAGMA user_version").fetchone()[0] < 4:
+            # Rows written before TELTARG support were searched at the ObsCore position.
+            self.connection.execute(
+                """
+                UPDATE observations
+                SET search_ra_deg = ra_deg, search_dec_deg = dec_deg
+                WHERE search_ra_deg IS NULL OR search_dec_deg IS NULL
+                """
+            )
+        self.connection.execute("PRAGMA user_version = 4")
 
     def close(self) -> None:
         self.connection.close()
@@ -287,8 +308,10 @@ class Database:
                     INSERT INTO observations(
                         eso_dp_id, obs_publisher_did, target_name, ra_deg, dec_deg,
                         s_fov_deg, s_region, search_radius_deg, instrument_name,
-                        access_url, healpix_order10, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        access_url, healpix_order10, search_ra_deg,
+                        search_dec_deg, position_source, teltarg_status,
+                        teltarg_offset_arcsec, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(eso_dp_id) DO UPDATE SET
                         obs_publisher_did = excluded.obs_publisher_did,
                         target_name = excluded.target_name,
@@ -300,6 +323,11 @@ class Database:
                         instrument_name = excluded.instrument_name,
                         access_url = excluded.access_url,
                         healpix_order10 = excluded.healpix_order10,
+                        search_ra_deg = excluded.search_ra_deg,
+                        search_dec_deg = excluded.search_dec_deg,
+                        position_source = excluded.position_source,
+                        teltarg_status = excluded.teltarg_status,
+                        teltarg_offset_arcsec = excluded.teltarg_offset_arcsec,
                         updated_at = excluded.updated_at
                     """,
                     (
@@ -314,6 +342,11 @@ class Database:
                         observation.instrument_name,
                         observation.access_url,
                         observation.healpix_order10,
+                        observation.search_ra_deg,
+                        observation.search_dec_deg,
+                        observation.position_source,
+                        observation.teltarg_status,
+                        observation.teltarg_offset_arcsec,
                         now,
                     ),
                 )

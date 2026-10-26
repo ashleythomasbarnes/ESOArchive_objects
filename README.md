@@ -23,11 +23,15 @@ There are two separate workflows in this checkout:
 | `eso-object-types run` | Live ESO ObsCore metadata, using `--limit` | SIMBAD enrichment database, CSVs and logs. |
 | `input/prepare_target_database.py` | Local target-keyword CSV | Independent database of raw fields and derived FK5/J2000 target coordinates. |
 
-**The enrichment CLI does not yet read the prepared target database.**
+By default the enrichment CLI reads the prepared target database in `input/`
+and uses its corrected TELTARG coordinates as search centres (see
+[Search positions](#1-select-spectra-from-the-eso-archive)). Use
+`--target-keywords-db PATH` for another copy, or `--tap-only` to search at
+ObsCore positions only.
 `--database` specifies the enrichment output, not an input catalogue.
 `--limit 2000000` requests that many ObsCore rows; it does not select from
 `input/`. See [input/README.md](input/README.md) for the standalone coordinate
-workflow and the decisions needed before integrating it.
+workflow.
 
 ## Quick start
 
@@ -170,8 +174,20 @@ For each spectrum, the prototype defines a circular search radius:
 radius_deg = max(s_fov / 2, min_radius_arcsec / 3600)
 ```
 
-If `s_fov` is missing or invalid, the minimum radius is used. Observations with
-identical right ascension, declination, and radius (formatted to 12 decimal
+If `s_fov` is missing or invalid, the minimum radius is used.
+
+By default, the pipeline looks up each `dp_id` in the prepared TELTARG
+database and, when it has corrected coordinates (`ra_j2000_deg`,
+`dec_j2000_deg`), centres the cone there; otherwise it falls back to ObsCore
+`s_ra`/`s_dec`. The radius is unchanged. `--tap-only` always uses ObsCore. A
+missing TELTARG database stops the run rather than silently using ObsCore. TELTARG positions are FK5, equinox and epoch
+J2000, and are used directly as ICRS (the frames differ by well under 0.1
+arcsec). Each observation records `position_source` (`teltarg` or `tap`), the
+searched `search_ra_deg`/`search_dec_deg`, the TELTARG `teltarg_status` and
+`teltarg_offset_arcsec`, the angular distance from the ObsCore position.
+
+Observations with
+identical search right ascension, declination, and radius (formatted to 12 decimal
 places for the consolidation key) are consolidated into one search position
 before SIMBAD is queried. Any matches are linked back
 to every ESO product at that position.
@@ -298,6 +314,8 @@ eso-object-types run \
 | `--retries` | `5` | Maximum attempts for each ESO or SIMBAD service call. Retries use `Retry-After` when supplied, otherwise exponential backoff with jitter. |
 | `--database` | `output/eso_object_types.sqlite` | SQLite database path. The database retains all runs and is the source of truth for reports. |
 | `--output-dir` | `output` | Parent directory for run-specific CSV exports and JSONL logs. |
+| `--target-keywords-db` | `input/targetkeywords_allp3spectra_20261014T162800Z.sqlite` in this checkout | Prepared TELTARG SQLite opened read-only. Its corrected J2000 positions become the primary search centres; ObsCore positions are the fallback. Stored with the run, so resumes reuse it. |
+| `--tap-only` | off | Ignore TELTARG and search at ObsCore `s_ra`/`s_dec` only (every row `position_source = tap`). Cannot be combined with `--target-keywords-db`. |
 | `--resume-run RUN_ID` | none | Resume the named run using its stored configuration. Completed batches are skipped and unfinished or failed batches are attempted again. |
 | `--eso-endpoint` | ESO public TAP URL | ESO ObsCore TAP endpoint. |
 | `--simbad-endpoint` | SIMBAD TAP URL | SIMBAD TAP endpoint. The current Astroquery adapter requires an HTTPS URL ending in `/simbad/sim-tap`. |
@@ -379,7 +397,12 @@ One row per ESO spectrum in the run. Important columns include:
 
 - `eso_dp_id`: ESO data-product identifier;
 - `target_name`: target name recorded on the ESO product;
-- `ra_deg`, `dec_deg`: position used for the catalog search;
+- `ra_deg`, `dec_deg`: ESO ObsCore position (`s_ra`, `s_dec`);
+- `search_ra_deg`, `search_dec_deg`: cone centre actually searched;
+- `position_source`: `teltarg` when the TELTARG position was used, otherwise
+  `tap` (ObsCore fallback);
+- `teltarg_status`, `teltarg_offset_arcsec`: TELTARG `coordinate_status` and
+  distance from the ObsCore position, when TELTARG was used;
 - `s_fov_deg`, `s_region`: spatial metadata returned by ESO;
 - `search_radius_deg`: circular radius actually used by the prototype;
 - `instrument_name`: ESO instrument;
@@ -426,7 +449,11 @@ For a human-readable joined result:
 One final result per ESO spectrum. Important columns include the selected
 object name and key, broad category, subcategory, classification detail,
 confidence, name-matching method, normalized separation, candidate count,
-supporting catalogs, and raw catalog types.
+supporting catalogs, and raw catalog types. The final columns repeat the
+search-position provenance from `observations.csv` (`position_source`,
+`teltarg_status`, `search_ra_deg`, `search_dec_deg`, `teltarg_offset_arcsec`).
+`run_summary.csv` counts them as `position_source.teltarg` and
+`position_source.tap`.
 
 The broad category is intentionally simple. More specific information remains
 in `subcategory`, `classification_detail`, and the raw catalog outputs.

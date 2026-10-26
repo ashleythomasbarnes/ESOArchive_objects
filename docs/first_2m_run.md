@@ -11,14 +11,16 @@ CSVs**. The command below requests the first 2,000,000 qualifying ObsCore rows
 ordered by `dp_id`, using ObsCore positions and cone sizes.
 
 The separate `input/targetkeywords_allp3spectra_20261014T162800Z.sqlite` contains
-header-derived target coordinates. There is no CLI option to enrich from that
-file. If the trial must use those corrected target positions, local input
-integration is still required before launch. Do not pass that file as
-`--database`: that flag opens a writable enrichment output database.
+header-derived target coordinates. The run uses them as primary search centres
+by default (the command below names the file explicitly); spectra without
+usable TELTARG coordinates fall back to ObsCore, and `position_source` records
+which was used. Replace `--target-keywords-db ...` with `--tap-only` for an
+ObsCore-only run. Do not pass that file as `--database`: that flag opens
+a writable enrichment output database.
 
-Integration must handle FK5/J2000 -> ICRS, paired-NULL filtering, duplicate
-`dp_id` rows, the product join and the source of footprint/radius metadata.
-Keep input read-only and output separate. See [input/README.md](../input/README.md).
+FK5 J2000 is used as ICRS (sub-0.1 arcsec), NULL coordinates fall back, the
+first usable row wins for a duplicate `dp_id`, and the radius still comes from
+ObsCore `s_fov`. Keep input read-only and output separate. See [input/README.md](../input/README.md).
 
 ## Checked local baseline
 
@@ -84,6 +86,7 @@ mkdir -p "$ESO_OBJECTS_POC_DIR"
   --simbad-batch-size 50000 \
   --simbad-alias-batch-size 10000 \
   --retries 5 \
+  --target-keywords-db "$PWD/input/targetkeywords_allp3spectra_20261014T162800Z.sqlite" \
   --database "$ESO_OBJECTS_POC_DIR/enrichment.sqlite" \
   --output-dir "$ESO_OBJECTS_POC_DIR" \
   > "$ESO_OBJECTS_POC_DIR/console-first-launch.log" 2>&1

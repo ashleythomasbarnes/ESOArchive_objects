@@ -35,7 +35,8 @@ def build_summary(
     metrics["unique_search_positions"] = connection.execute(
         """
         SELECT COUNT(*) FROM (
-            SELECT DISTINCT o.ra_deg, o.dec_deg, o.search_radius_deg
+            SELECT DISTINCT o.search_ra_deg, o.search_dec_deg,
+                            o.search_radius_deg
             FROM observations AS o
             JOIN run_observations AS r USING (eso_dp_id)
             WHERE r.run_id = ?
@@ -43,6 +44,17 @@ def build_summary(
         """,
         (run_id,),
     ).fetchone()[0]
+    for source, count in connection.execute(
+        """
+        SELECT o.position_source, COUNT(*)
+        FROM observations AS o
+        JOIN run_observations AS r USING (eso_dp_id)
+        WHERE r.run_id = ?
+        GROUP BY o.position_source
+        """,
+        (run_id,),
+    ):
+        metrics[f"position_source.{source}"] = count
     metrics["linked_observations"] = connection.execute(
         """
         SELECT COUNT(DISTINCT oo.eso_dp_id)
@@ -247,7 +259,8 @@ def export_run(
             ORDER BY ot.catalog, ot.type_code
         """,
         "observation_best_objects.csv": """
-            SELECT o.target_name, bo.*
+            SELECT o.target_name, bo.*, o.position_source, o.teltarg_status,
+                   o.search_ra_deg, o.search_dec_deg, o.teltarg_offset_arcsec
             FROM observation_best_objects AS bo
             JOIN observations AS o USING (eso_dp_id)
             WHERE bo.run_id = ?

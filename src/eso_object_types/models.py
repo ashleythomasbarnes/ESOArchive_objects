@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from pathlib import Path
 from typing import Any
 
 
@@ -14,6 +15,7 @@ class RunConfig:
     eso_endpoint: str = "https://archive.eso.org/tap_obs"
     simbad_endpoint: str = "https://simbad.cds.unistra.fr/simbad/sim-tap"
     output_dir: str = "output"
+    target_keywords_db: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -36,6 +38,14 @@ class RunConfig:
             )
         if self.retries < 1:
             raise ValueError("retries must be at least 1")
+        if self.target_keywords_db is not None and not Path(
+            self.target_keywords_db
+        ).is_file():
+            raise ValueError(
+                f"target keywords database not found: {self.target_keywords_db}; "
+                "pass --target-keywords-db PATH, or --tap-only to search at "
+                "ObsCore positions"
+            )
 
 
 @dataclass(frozen=True)
@@ -51,6 +61,19 @@ class Observation:
     instrument_name: str | None
     access_url: str | None
     healpix_order10: int
+    # Cone centre actually searched: TELTARG when usable, otherwise ObsCore.
+    search_ra_deg: float | None = None
+    search_dec_deg: float | None = None
+    position_source: str = "tap"
+    teltarg_status: str | None = None
+    teltarg_offset_arcsec: float | None = None
+
+    def __post_init__(self) -> None:
+        if self.search_ra_deg is None or self.search_dec_deg is None:
+            object.__setattr__(self, "search_ra_deg", self.ra_deg)
+            object.__setattr__(self, "search_dec_deg", self.dec_deg)
+        if self.position_source not in {"teltarg", "tap"}:
+            raise ValueError(f"invalid position_source: {self.position_source!r}")
 
 
 @dataclass(frozen=True)

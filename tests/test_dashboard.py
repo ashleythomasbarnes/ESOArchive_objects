@@ -10,6 +10,11 @@ import pytest
 from eso_object_types.database import SCHEMA
 from eso_object_types.dashboard import DashboardReader, compact_moc, serve_dashboard
 
+OBSERVATION_INSERT = '''INSERT INTO observations (
+    eso_dp_id,obs_publisher_did,target_name,ra_deg,dec_deg,s_fov_deg,s_region,
+    search_radius_deg,instrument_name,access_url,healpix_order10,updated_at
+    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)'''
+
 
 @pytest.fixture
 def database_path(tmp_path):
@@ -19,7 +24,7 @@ def database_path(tmp_path):
     c.execute("INSERT INTO pipeline_runs VALUES (?,?,?,?,?,?)", ('old', '2026-09-29T10:00:00+00:00', '2026-09-29T10:00:05+00:00', 'completed', '{}', None))
     c.execute("INSERT INTO pipeline_runs VALUES (?,?,?,?,?,?)", ('new', '2026-10-01T10:00:00+00:00', '2026-10-01T10:00:10+00:00', 'partial', '{}', None))
     observations = [(f'ESO-{i:03}', None, 'Literal_100%' if i == 0 else f'Target {i}', 10.0 if i < 2 else 10+i/100, -20.0, None, None, 1/3600, 'EFOSC' if i%2 else 'SOFI', None, 1, 'now') for i in range(55)]
-    c.executemany('INSERT INTO observations VALUES (?,?,?,?,?,?,?,?,?,?,?,?)', observations)
+    c.executemany(OBSERVATION_INSERT, observations)
     c.executemany('INSERT INTO run_observations VALUES (?,?)', [('new', r[0]) for r in observations] + [('old', observations[0][0])])
     # One selected match, one completed unmatched result; the other 53 are pending.
     for i, key in [(0, 'simbad:1'), (1, None)]:
@@ -109,7 +114,7 @@ def test_sky_grouping_filter_and_catalogue_layer(database_path):
 def test_sky_limit_is_explicit(database_path):
     with sqlite3.connect(database_path) as c:
         extra = [(f'X-{i}',None,'Extra',i/100,-30,None,None,1/3600,'TEST',None,1,'now') for i in range(5001)]
-        c.executemany('INSERT INTO observations VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',extra)
+        c.executemany(OBSERVATION_INSERT,extra)
         c.executemany('INSERT INTO run_observations VALUES (?,?)',[('new',row[0]) for row in extra])
     reader = DashboardReader(database_path)
     coverage = reader.sky()
@@ -186,7 +191,7 @@ def test_cache_invalidates_on_wal_commit_and_returns_independent_data(database_p
         before['stats']['observations'] = -1
         assert reader.snapshot()['stats']['observations'] == 55
         reader.results(); reader.sky()
-        writer.execute("INSERT INTO observations VALUES ('added',NULL,'Added',20,-20,NULL,NULL,0.001,'NEW',NULL,2048,'now')")
+        writer.execute("INSERT INTO observations (eso_dp_id,obs_publisher_did,target_name,ra_deg,dec_deg,s_fov_deg,s_region,search_radius_deg,instrument_name,access_url,healpix_order10,updated_at) VALUES ('added',NULL,'Added',20,-20,NULL,NULL,0.001,'NEW',NULL,2048,'now')")
         writer.execute("INSERT INTO run_observations VALUES ('new','added')")
         writer.commit()
         assert reader.snapshot()['stats']['observations'] == 56
@@ -199,7 +204,7 @@ def test_cache_invalidates_on_wal_commit_and_returns_independent_data(database_p
 def test_all_is_bounded_and_moc_handles_full_sky(database_path):
     with sqlite3.connect(database_path) as c:
         rows = [(f'big-{i}',None,'Extra',0,-30,None,None,0.001,'TEST',None,i*1024,'now') for i in range(12288)]
-        c.executemany('INSERT INTO observations VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',rows)
+        c.executemany(OBSERVATION_INSERT,rows)
         c.executemany('INSERT INTO run_observations VALUES (?,?)',[('new',row[0]) for row in rows])
     reader = DashboardReader(database_path)
     data = reader.results(params={'page_size':'all'})
@@ -265,7 +270,7 @@ def test_viewport_handles_ra_wrap_and_pole(database_path):
 def test_dense_viewport_stays_bounded_and_refines_to_order10(database_path):
     with sqlite3.connect(database_path) as c:
         rows = [(f'dense-{i}',None,'Extra',10+i*0.00001,-20,None,None,0.001,'TEST',None,1,'now') for i in range(2501)]
-        c.executemany('INSERT INTO observations VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',rows)
+        c.executemany(OBSERVATION_INSERT,rows)
         c.executemany('INSERT INTO run_observations VALUES (?,?)',[('new',row[0]) for row in rows])
     fix_test_healpix(database_path)
     reader = DashboardReader(database_path)
@@ -282,3 +287,21 @@ def test_region_query_uses_spatial_index(database_path):
     with DashboardReader(database_path).connect() as c:
         plan = [row['detail'] for row in c.execute(f'EXPLAIN QUERY PLAN SELECT COUNT(*) {JOIN} WHERE r.run_id=? {region}', ['new',*values])]
     assert any('idx_observations_hpx10' in row for row in plan)
+
+
+def test_position_source_is_shown_and_optional_for_older_databases(database_path):
+    reader = DashboardReader(database_path)
+    c = sqlite3.connect(database_path)
+    c.execute("UPDATE observations SET position_source='teltarg', teltarg_offset_arcsec=1.5 WHERE eso_dp_id='ESO-000'")
+    c.commit(); c.close()
+    detail = reader.detail('new', 'ESO-000')
+    assert detail['position_source'] == 'teltarg'
+    assert detail['teltarg_offset_arcsec'] == 1.5
+
+    c = sqlite3.connect(database_path)
+    for column in ('search_ra_deg', 'search_dec_deg', 'position_source', 'teltarg_status', 'teltarg_offset_arcsec'):
+        c.execute(f"ALTER TABLE observations DROP COLUMN {column}")
+    c.commit(); c.close()
+    legacy = reader.detail('new', 'ESO-000')
+    assert legacy['position_source'] == 'tap'
+    assert legacy['teltarg_offset_arcsec'] is None

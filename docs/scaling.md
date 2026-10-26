@@ -32,7 +32,7 @@ baseline. This document separates existing behaviour from future work.
 | Storage | SQLite retains runs; shared objects/links and aliases grow with catalogue density. WAL, CSVs and logs need space beyond the main DB. Dropbox can add I/O contention. |
 | Resume | Saved configuration is authoritative. New batch flags on resume are ignored; changing partition/query semantics needs a deliberate recovery design. |
 | Progress | ETA describes each stage and newly processed batches. ESO retrieval and local ranking/export have no fine-grained progress. Recorded service seconds include client-side work, not just server execution. |
-| Scientific scope | Cones use ObsCore positions and `s_fov/2`, not instrument-specific `s_region` geometry. Corrected header-target coordinates under `input/` are not integrated. |
+| Scientific scope | Cones use ObsCore positions and `s_fov/2`, not instrument-specific `s_region` geometry. By default, corrected header-target coordinates from `input/` replace the ObsCore cone centre where usable (radius unchanged); `--tap-only` disables this. |
 
 Keep the first trial sequential and retain the default batch sizes initially.
 The SIMBAD adapter has no explicit overflow-status guard of its own; completed

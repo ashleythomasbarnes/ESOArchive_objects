@@ -38,6 +38,15 @@ COALESCE(b.broad_category, 'Pending') AS broad_category,
 COALESCE(b.confidence, 'pending') AS confidence, b.separation_arcsec,
 b.subcategory, b.classification_detail, b.match_method, b.candidate_group_count,
 b.alias_complete, b.ranking_version, b.taxonomy_version"""
+# Optional so databases written before TELTARG support still open read-only.
+POSITION_FIELDS = "o.position_source, o.teltarg_offset_arcsec"
+LEGACY_POSITION_FIELDS = "'tap' AS position_source, NULL AS teltarg_offset_arcsec"
+
+
+def fields(connection) -> str:
+    actual = {row["name"] for row in connection.execute("PRAGMA table_info(observations)")}
+    extra = POSITION_FIELDS if "position_source" in actual else LEGACY_POSITION_FIELDS
+    return f"{FIELDS}, {extra}"
 
 
 def age_seconds(stamp: str | None, now: datetime) -> float | None:
@@ -237,7 +246,7 @@ class DashboardReader:
             total = self.cached(("count", where, tuple(values)), lambda: c.execute(f"SELECT COUNT(*) {JOIN} WHERE {where}", values).fetchone()[0], signature=signature)
             pages = max(1, math.ceil(total / page_size))
             page = min(page, pages)
-            query = f"SELECT {FIELDS} {JOIN} WHERE {where} ORDER BY r.eso_dp_id"
+            query = f"SELECT {fields(c)} {JOIN} WHERE {where} ORDER BY r.eso_dp_id"
             rows = [dict(row) for row in c.execute(query + " LIMIT ? OFFSET ?", [*values, page_size, (page - 1) * page_size])]
             return {"run_id": run["run_id"], "rows": rows, "total": total, "page": page, "pages": pages, "page_size": page_size}
 
@@ -246,7 +255,7 @@ class DashboardReader:
         with self.connect() as c:
             run = self.run(c, run_id)
             where, values = self.filters(run["run_id"] if run else None, params or {})
-            cursor = c.execute(f"SELECT {FIELDS} {JOIN} WHERE {where} ORDER BY r.eso_dp_id", values)
+            cursor = c.execute(f"SELECT {fields(c)} {JOIN} WHERE {where} ORDER BY r.eso_dp_id", values)
             stream = io.StringIO(newline="")
             writer = csv.writer(stream)
             writer.writerow(column[0] for column in cursor.description)
@@ -323,7 +332,7 @@ class DashboardReader:
             run = self.run(c, run_id)
             if run is None:
                 raise ValueError("The database contains no runs.")
-            row = c.execute(f"SELECT {FIELDS} {JOIN} WHERE r.run_id=? AND o.eso_dp_id=?", (run["run_id"], product_id)).fetchone()
+            row = c.execute(f"SELECT {fields(c)} {JOIN} WHERE r.run_id=? AND o.eso_dp_id=?", (run["run_id"], product_id)).fetchone()
             if row is None:
                 raise ValueError("Spectrum not found in the selected run.")
             detail = dict(row)

@@ -161,3 +161,27 @@ def test_existing_positional_links_gain_provenance_on_upgrade(tmp_path) -> None:
         assert link["catalog_object_id"] == "1"
     finally:
         upgraded.close()
+
+
+def test_pre_teltarg_observations_are_backfilled_as_tap(tmp_path) -> None:
+    path = tmp_path / "pre_teltarg.sqlite"
+    database = Database(path)
+    database.create_run("run-1", RunConfig())
+    database.save_observations("run-1", [sample_observation()])
+    for column in (
+        "search_ra_deg", "search_dec_deg", "position_source",
+        "teltarg_status", "teltarg_offset_arcsec",
+    ):
+        database.connection.execute(f"ALTER TABLE observations DROP COLUMN {column}")
+    database.connection.execute("PRAGMA user_version = 3")
+    database.connection.commit()
+    database.close()
+
+    upgraded = Database(path)
+    try:
+        row = upgraded.connection.execute("SELECT * FROM observations").fetchone()
+        assert row["position_source"] == "tap"
+        assert (row["search_ra_deg"], row["search_dec_deg"]) == (10.0, -20.0)
+        assert row["teltarg_status"] is None
+    finally:
+        upgraded.close()

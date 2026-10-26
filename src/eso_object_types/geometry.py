@@ -54,14 +54,14 @@ def consolidate_search_targets(
     positions: dict[str, tuple[float, float, float]] = {}
     for observation in observations:
         key = _position_key(
-            observation.ra_deg,
-            observation.dec_deg,
+            observation.search_ra_deg,
+            observation.search_dec_deg,
             observation.search_radius_deg,
         )
         grouped[key].append(observation.eso_dp_id)
         positions[key] = (
-            observation.ra_deg,
-            observation.dec_deg,
+            observation.search_ra_deg,
+            observation.search_dec_deg,
             observation.search_radius_deg,
         )
 
