@@ -1,20 +1,52 @@
 # ESO archive object-type enrichment prototype
 
-This prototype finds catalogued astronomical objects inside the footprints of
-ESO reduced spectra. It queries ESO for spectrum metadata, searches the same
-positions in SIMBAD, then stores the object names, object types, and
-object-to-spectrum links in SQLite and CSV files.
+This prototype labels ESO reduced spectra with the catalogued astronomical
+objects that lie in their footprints. For each spectrum it takes the archive
+metadata, searches SIMBAD around the target position, keeps every object it
+finds, and selects one **best object** with a broad type (such as `Star`,
+`Galaxy` or `Supernova`) and a **confidence grade** (`high`, `medium`, `low` or
+`none`). Results are stored in SQLite and exported as CSV files.
 
-The workflow uses metadata only. It does not download the spectral FITS files
-and does not establish that a catalogued object was detected in a spectrum.
+The workflow uses metadata only. It does not download spectral FITS files. A
+match means that a catalogue position falls inside the search region. It does
+not establish that the object was detected in the spectrum (see
+[Interpreting results](#interpreting-results)).
 
-## Handoff and first large trial
+**Contents:**
+[Pipeline at a glance](#pipeline-at-a-glance) ·
+[Quick start](#quick-start) ·
+[How a spectrum gets its object](#how-a-spectrum-gets-its-object) ·
+[Grades and labels](#grades-and-labels) ·
+[Interpreting results](#interpreting-results) ·
+[Command reference](#command-reference) ·
+[Output reference](#output-reference) ·
+[Testing](#testing) ·
+[Further documentation](#further-documentation)
 
-For the planned two-million-spectrum proof of concept, start with the
-[launch and recovery guide](docs/first_2m_run.md). It includes exact commands,
-read-only diagnostics, known scaling limits and the latest verified local
-inventory. Developers and coding agents should read [AGENTS.md](AGENTS.md);
-[CLAUDE.md](CLAUDE.md) points Claude to the same instructions.
+## Pipeline at a glance
+
+```mermaid
+flowchart TD
+    A["ESO ObsCore TAP<br/>reduced spectra, calib_level ≥ 2"] --> B{"TELTARG J2000 position<br/>for this dp_id?"}
+    B -- yes --> C["Centre = TELTARG<br/>position_source = teltarg"]
+    B -- "no, or --tap-only" --> D["Centre = ObsCore s_ra, s_dec<br/>position_source = tap"]
+    C --> E["Radius = max(s_fov / 2, min radius)"]
+    D --> E
+    E --> F["Merge identical positions<br/>batched SIMBAD cone search<br/>+ alternate identifiers"]
+    F --> G{"SIMBAD objects<br/>in the cone?"}
+    G -- no --> H["Look up target_name, OBJECT,<br/>TARG.NAME as SIMBAD identifiers"]
+    H -- found --> L1["target_name_fallback<br/>confidence low"]
+    H -- "not found" --> S{"Solar-system<br/>tracking?"}
+    S -- yes --> SS["Solar-system object<br/>confidence medium"]
+    S -- no --> U["Unknown<br/>confidence none"]
+    G -- yes --> R["Rank candidates:<br/>1. exact name match<br/>2. base-name match<br/>3. separation / radius<br/>4. type specificity"]
+    R --> T{"Best candidate has no name match<br/>and solar-system tracking?"}
+    T -- yes --> SS
+    T -- no --> GR["Best object + broad category<br/>confidence high / medium / low"]
+```
+
+Every positional match is kept in `observation_objects`; the best object is an
+additional, per-run summary in `observation_best_objects`.
 
 There are two separate workflows in this checkout:
 
@@ -23,15 +55,9 @@ There are two separate workflows in this checkout:
 | `eso-object-types run` | Live ESO ObsCore metadata, using `--limit` | SIMBAD enrichment database, CSVs and logs. |
 | `input/prepare_target_database.py` | Local target-keyword CSV | Independent database of raw fields and derived FK5/J2000 target coordinates. |
 
-By default the enrichment CLI reads the prepared target database in `input/`
-and uses its corrected TELTARG coordinates as search centres (see
-[Search positions](#1-select-spectra-from-the-eso-archive)). Use
-`--target-keywords-db PATH` for another copy, or `--tap-only` to search at
-ObsCore positions only.
-`--database` specifies the enrichment output, not an input catalogue.
-`--limit 2000000` requests that many ObsCore rows; it does not select from
-`input/`. See [input/README.md](input/README.md) for the standalone coordinate
-workflow.
+By default the enrichment run reads the prepared target database in `input/`
+for its search centres and target keywords. See
+[input/README.md](input/README.md) for that standalone workflow.
 
 ## Quick start
 
@@ -43,7 +69,8 @@ conda activate eso-object-types
 python -m pip install -e '.[test,notebook]'
 ```
 
-Alternatively, use a Python virtual environment:
+Alternatively, use a Python virtual environment. Without activation, invoke
+commands as `.venv/bin/python -m eso_object_types ...`.
 
 ```bash
 python3 -m venv .venv
@@ -56,100 +83,25 @@ Run the default 50-spectrum test:
 eso-object-types run
 ```
 
-Use a fresh database for a new large trial, as shown in the run guide. If using
-the local virtual environment without activation, invoke commands as
-`.venv/bin/python -m eso_object_types ...`.
-
-The command prints a `run_id` and a summary. The main outputs are:
-
-Progress messages show elapsed time for the current invocation. SIMBAD batch
-updates also show the percentage processed, stage elapsed time, estimated time
-remaining, and estimated stage finish in your local timezone. Estimates start
-after the first new batch and include retry delays; cached batches on resume
-do not contribute to the estimated batch time. Each stage is estimated separately
-because later stages depend on the query results.
-
-```text
-output/
-├── eso_object_types.sqlite
-├── logs/<run_id>.jsonl
-└── <run_id>/
-    ├── observations.csv
-    ├── catalog_objects.csv
-    ├── catalog_object_aliases.csv
-    ├── object_types.csv
-    ├── observation_objects.csv
-    ├── observation_best_objects.csv
-    ├── observation_best_object_members.csv
-    └── run_summary.csv
-```
-
-Start with `output/<run_id>/run_summary.csv` for a compact overview, or open
-the interpretation notebook:
-
-```bash
-jupyter lab notebooks/interpret_outputs.ipynb
-```
-
-## Local dashboard
-
-Start the read-only spectrum monitor from the repository root:
+The command prints a `run_id` and a summary. Start with
+`output/<run_id>/run_summary.csv`, then `observation_best_objects.csv` for one
+result per spectrum. To browse the results, start the local dashboard
+([details](#dashboard)) or open the interpretation notebook:
 
 ```bash
 eso-object-types dashboard
 ```
 
-Open <http://127.0.0.1:8765>. The single-page dashboard shows the latest run's
-health, results and classifications, an Aladin sky viewer, searchable spectrum
-results, filtered CSV downloads, and run/batch diagnostics. Light and dark themes
-are available. Aladin imagery requires internet access and WebGL; the other
-results remain usable if the sky viewer is unavailable.
-
-The table uses SQL filters and pagination, with 10 rows by default. Choose 50,
-100 or 1,000 rows, or browse All in bounded batches of 1,000; CSV exports stream
-all matching rows. Unchanged summaries, counts and sky layers are cached and
-invalidated when the database or WAL changes. Substring searches and deep pages
-can still take longer on large databases.
-
-Aladin uses Mellinger colour imagery in stereographic projection. The sky view
-queries a padded region around the viewport when you pan or zoom. Coverage uses
-lightly filled, category-coloured HEALPix cells, refining from order 5 to order 10
-as you zoom. Auto and Coverage switch to clickable markers when a narrow region
-contains at most 2,000 distinct positions. Dense regions remain coverage; zoom
-further to reveal sources. Explicit Points mode is capped at 5,000 markers.
-Spatial queries use the existing HEALPix index, and coverage responses are capped
-at 12,000 occupied category cells by reducing resolution when necessary. These
-cells contain spectrum centres, rather than observation footprints. Individual
-source details appear below the viewer.
-
-The database view refreshes every 30 seconds and follows new manual runs.
-Refreshing the dashboard never runs the pipeline or queries ESO/SIMBAD.
-Historical runs are selectable, while the health strip always reports the latest
-run. Raw catalogue metadata and candidate links reflect the current database;
-best classifications are stored per run.
-
-To read another database, supply its path (an absolute path works from any
-launch directory), or choose another local port:
-
 ```bash
-eso-object-types dashboard --database /absolute/path/to/eso_object_types.sqlite --port 8765
+jupyter lab notebooks/interpret_outputs.ipynb
 ```
 
-Manual mode shows data age without overdue warnings. Once a separate scheduler
-runs the pipeline daily, enable warnings when no successful run has completed
-within 24 hours plus a two-hour grace period:
+For the two-million-spectrum proof of concept, follow the
+[launch and recovery guide](docs/first_2m_run.md). It has exact commands,
+read-only diagnostics, known scaling limits and the latest verified local
+inventory. Use a fresh database for a new large trial.
 
-```bash
-eso-object-types dashboard --expected-interval-hours 24
-```
-
-This option monitors freshness only; it does not schedule ingestion. Service
-health reflects recorded calls, not live availability or worker liveness.
-Plots show the selected run, and cumulative database totals are labelled
-separately. A future incremental pipeline will need a cumulative results view.
-The dashboard never creates or migrates the database. Stop the server with Ctrl+C.
-
-## How the method works
+## How a spectrum gets its object
 
 ### 1. Select spectra from the ESO archive
 
@@ -168,7 +120,18 @@ with the same archive contents are deterministic. It retrieves metadata such
 as the product identifier, target name, sky position, field of view, spatial
 region, instrument, and access URL. It does not retrieve the data products.
 
-For each spectrum, the prototype defines a circular search radius:
+### 2. Choose the search centre and radius
+
+**Centre.** The pipeline looks up each `dp_id` in the prepared TELTARG
+database. When that row has corrected coordinates (`ra_j2000_deg`,
+`dec_j2000_deg`), the cone is centred there (`position_source = teltarg`);
+otherwise it falls back to ObsCore `s_ra`/`s_dec` (`position_source = tap`).
+`--tap-only` always uses ObsCore. A missing TELTARG database stops the run
+rather than silently using ObsCore. TELTARG positions are FK5, equinox and
+epoch J2000, and are used directly as ICRS (the frames differ by well under
+0.1 arcsec).
+
+**Radius.** The radius does not depend on the centre:
 
 ```text
 radius_deg = max(s_fov / 2, min_radius_arcsec / 3600)
@@ -176,119 +139,168 @@ radius_deg = max(s_fov / 2, min_radius_arcsec / 3600)
 
 If `s_fov` is missing or invalid, the minimum radius is used.
 
-By default, the pipeline looks up each `dp_id` in the prepared TELTARG
-database and, when it has corrected coordinates (`ra_j2000_deg`,
-`dec_j2000_deg`), centres the cone there; otherwise it falls back to ObsCore
-`s_ra`/`s_dec`. The radius is unchanged. `--tap-only` always uses ObsCore. A
-missing TELTARG database stops the run rather than silently using ObsCore. TELTARG positions are FK5, equinox and epoch
-J2000, and are used directly as ICRS (the frames differ by well under 0.1
-arcsec). Each observation records `position_source` (`teltarg` or `tap`), the
-searched `search_ra_deg`/`search_dec_deg`, the TELTARG `teltarg_status` and
-`teltarg_offset_arcsec`, the angular distance from the ObsCore position.
+Each observation records the searched `search_ra_deg`/`search_dec_deg`, the
+TELTARG `teltarg_status`, and `teltarg_offset_arcsec`, the angular distance
+from the ObsCore position.
 
-Observations with
-identical search right ascension, declination, and radius (formatted to 12 decimal
-places for the consolidation key) are consolidated into one search position
-before SIMBAD is queried. Any matches are linked back
-to every ESO product at that position.
+**TELTARG keywords.** The same lookup copies these keywords onto each
+observation, including rows without usable coordinates. They come from the
+observation set-up and are not checked against SIMBAD.
 
-### 2. Search SIMBAD
+| Column | Source and meaning |
+| --- | --- |
+| `teltarg_targtrak` | `TEL.TARG.TRAK` tracking mode. |
+| `solar_system_tracking` | 1 for `DIFFERENTIAL` or `OFF` tracking (Moon, planets, comets, asteroids, the Sun), 0 for other values, NULL when the keyword is missing. |
+| `teltarg_targname` | `TARG.NAME`. |
+| `teltarg_targname_usable` | 1 when `TARG.NAME` may name the individual target. 0 for multi-object instruments (GIRAFFE, FLAMES, VIMOS, KMOS) and for any `TARG.NAME` used with more than one `OBJECT` in the prepared table (field, mask or programme labels). Finding those names needs one extra scan of the prepared table (about 2 s). |
+| `teltarg_object` | `OBJECT`. |
+| `teltarg_obj_sptype`, `teltarg_obj_mv` | Spectral type and V magnitude, stored only as a cross-check. They do not affect the ranking. |
+
+**Consolidation.** Observations with identical search right ascension,
+declination and radius (formatted to 12 decimal places for the consolidation
+key) are merged into one search position before SIMBAD is queried. Any matches
+are linked back to every ESO product at that position.
+
+### 3. Search SIMBAD
 
 SIMBAD supports a TAP uploaded table. The pipeline uploads a table containing
-the search key, right ascension, declination, and cone radius for many ESO
+the search key, right ascension, declination and cone radius for many ESO
 positions at once. One ADQL query then:
 
 - joins `TAP_UPLOAD.targets` to SIMBAD's `basic` table using `CONTAINS`;
-- retrieves the stable object identifier, preferred name, coordinates, and
-  primary object-type code, stellar spectral type, and galaxy morphology; and
+- retrieves the stable object identifier, preferred name, coordinates,
+  primary object-type code, stellar spectral type and galaxy morphology; and
 - joins `otypedef` to retrieve the readable type label, description,
-  classification path, and candidate flag.
+  classification path and candidate flag.
 
-This is why SIMBAD can accept a large batch. For example, 5,000 positions are
-rows in one uploaded table, rather than 5,000 separate cone queries. The
-prototype defaults to 50,000 positions per SIMBAD batch and validates a maximum
-of 200,000. A large input can still return many more object rows, particularly
-in crowded fields, so the largest possible batch is not always the most
+For example, 5,000 positions are rows in one uploaded table, rather than 5,000
+separate cone queries. The default is 50,000 positions per batch, and the
+maximum accepted is 200,000. A batch can still return many more object rows,
+particularly in crowded fields, so the largest batch is not always the most
 practical one.
 
-After the positional query, the pipeline retrieves the alternate identifiers
-for newly encountered SIMBAD objects. These identifiers are requested in
-batches and cached in the database. They allow names such as `M 31` and
-`NGC 224` to be recognised as names for the same object without adding one
-query per spectrum.
+After the positional query, the pipeline retrieves alternate identifiers for
+newly encountered SIMBAD objects, in batches, and caches them in the database.
+They allow names such as `M 31` and `NGC 224` to be recognised as the same
+object without one query per spectrum.
 
-### 3. Choose one best object
+### 4. Fall back to a name lookup
 
-All positional matches are retained, but the pipeline also produces one
-best-object row for each ESO spectrum. It first compares the ESO target name
-with SIMBAD preferred names and alternate identifiers. Recognised trailing
-annotations such as `_offset` are removed only to create an additional name
-variant; the original target name is preserved.
+After the positional searches succeed, observations with no SIMBAD candidate
+receive one final lookup of their target names against SIMBAD identifiers:
+the ObsCore `target_name`, then the TELTARG `OBJECT` and, when usable,
+`TARG.NAME` if they are distinct. Blank and generic names such as `sky` are
+skipped. Matches are labelled `target_name_fallback` and always receive `low`
+confidence, including when the named object lies outside the search region;
+their actual separation is retained. Name lookups are batched and cached for
+resume, and never replace positional candidates.
 
-Each SIMBAD object is a separate candidate, ranked by:
+### 5. Rank candidates and choose one best object
 
-1. an exact match to the original target name;
-2. an exact match after removing a recognised trailing annotation;
-3. distance from the centre of the search region; and
+Each SIMBAD object is a separate candidate. The names compared with SIMBAD
+preferred names and alternate identifiers are the ObsCore `target_name`, the
+TELTARG `OBJECT` and, when usable, `TARG.NAME`. Recognised trailing
+annotations such as `_offset` are removed to create an additional *base name*
+variant; the original name is preserved. Candidates are ranked by:
+
+1. an exact match to one of the names (the ObsCore target name has priority);
+2. a match to a base name;
+3. normalised separation (distance from the search centre divided by the
+   radius); and
 4. classification specificity, with a deterministic object-key tie-break.
 
-The selected object receives a broad category such as `Star`, `Galaxy`, or
-`Supernova`, followed by a more descriptive subcategory when SIMBAD
-provides one. When no finer subcategory is available, the subcategory repeats
-the broad category (for example, `Supernova` for SIMBAD `SN*`). Stellar spectral
-type and galaxy morphology are retained as details. Candidate supernovae
-remain labelled `Candidate supernova`.
-The complete broad list is `Star`, `Galaxy`, `Supernova`, `Other transient`,
-`Nebula or ISM`, `Star cluster or association`, `Galaxy group or cluster`,
-`Compact object`, `Solar-system object`, `Other`, and `Unknown`.
+**Solar-system targets.** When `solar_system_tracking` is 1 and no candidate
+is matched by name, the cone results are background objects. The row is
+reported as `Solar-system object` with `medium` confidence,
+`match_method = solar_system_tracking`, no best object, and the tracking value
+in `classification_detail`. A name match, for example a pulsar observed with
+differential tracking, is kept. FEROS and HARPS `Sky` exposures may also use
+`OFF` tracking, so they receive the same label.
 
-Every selected result includes `high`, `medium`, `low`, or `none` confidence.
-A low-confidence row is still the highest-ranked candidate; a row with no
-catalog candidate is reported as `Unknown` with `none` confidence.
+The selected object is then classified and graded as described in
+[Grades and labels](#grades-and-labels). This stage uses the ESO and SIMBAD
+table results only. It does not fetch FITS headers or make a separate SSA
+query.
 
-After successful positional searches, observations with no SIMBAD candidate
-receive one final lookup of the original ESO target name against SIMBAD
-identifiers. Blank and generic names such as `sky` are skipped. These matches
-are labelled `target_name_fallback` and always receive `low` confidence,
-including when the named object lies outside the positional search region.
-Their actual angular separation is retained. Name lookups are batched and
-cached for resume, and never replace positional candidates.
-
-This stage uses the ESO and SIMBAD table results. It does not fetch FITS
-headers or make a separate SSA query.
-
-### 4. Store objects and spectrum links
+### 6. Store objects and links
 
 The same object may fall inside several ESO spectra, and each spectrum may
-contain several objects. The database therefore stores:
-
-- each ESO observation once;
-- each catalog object once per source catalog; and
-- a many-to-many link for every object and spectrum pairing.
-
-The best-object tables retain the selected SIMBAD record for provenance while
-giving users one simple object classification.
+contain several objects. The database therefore stores each ESO observation
+once, each catalogue object once, and a many-to-many link for every
+object–spectrum pairing. The best-object tables keep the selected SIMBAD record
+for provenance.
 
 Completed batches are recorded using deterministic hashes. Rerunning an
 unfinished run skips completed work, retries failed service calls, and avoids
-creating duplicate database records.
+duplicate database records.
 
-## ESO and SIMBAD compared
+## Grades and labels
 
-| Service | Role in this pipeline | Table or tables searched | Query method | Default input batch |
-|---|---|---|---|---:|
-| ESO | Supplies the reduced-spectrum sample and footprint metadata | `ivoa.ObsCore` | One synchronous ADQL query using `SELECT TOP <limit>` | `--limit`, default 50 |
-| SIMBAD | Supplies catalog object names, alternate identifiers, and object types | `basic`, `otypedef`, `ident`, and uploaded tables | One spatial join plus cached alias batches | 50,000 positions; 10,000 alias objects |
+### Confidence
 
-The ESO query chooses which spectra to process. The SIMBAD positional
-query searches around the sky coordinates and radii derived
-from the ESO metadata. The ESO target name is compared with those returned
-records locally, after the catalog queries.
+| Grade | When it is assigned |
+| --- | --- |
+| `high` | The best candidate matches a target name (exact or base form), and no other candidate matches at the same level. |
+| `medium` | The cone contains exactly one candidate; or the best candidate lies within 0.5 × radius of the centre and the next candidate is at least 0.25 × radius further out; or the target used solar-system tracking. |
+| `low` | Any other row with a best object. Also forced when the SIMBAD alias lists were incomplete, or the match came from the name fallback. |
+| `none` | No candidate at all; reported as `Unknown`. |
 
-Use a fresh database for this SIMBAD-only version; previous two-catalog runs
-are not supported.
+A `low` row is still the highest-ranked candidate. `medium` from a lone
+candidate does not imply a name match: in a wide cone the only object may be
+unrelated to the target. Check `match_method` alongside the grade.
 
-## Run options
+### Match method
+
+`match_method` in `observation_best_objects.csv` records why the best object
+was chosen:
+
+| Value | Meaning |
+| --- | --- |
+| `target_name` / `target_name_base` | SIMBAD name matches the ObsCore target name, exactly or after removing an annotation. |
+| `teltarg_object` / `teltarg_object_base` | Matches the TELTARG `OBJECT`. |
+| `teltarg_targname` / `teltarg_targname_base` | Matches a usable TELTARG `TARG.NAME`. |
+| `position` | No name match; chosen by position. |
+| `target_name_fallback` | Found only by the name lookup, not in the cone. |
+| `solar_system_tracking` | Non-sidereal target; cone results treated as background. |
+| `no_catalog_match` | No candidate. |
+
+### Categories
+
+Each best object receives a broad category and a subcategory. The broad
+categories are `Star`, `Galaxy`, `Supernova`, `Other transient`,
+`Nebula or ISM`, `Star cluster or association`, `Galaxy group or cluster`,
+`Compact object`, `Solar-system object`, `Other` and `Unknown`.
+
+The subcategory is a more descriptive SIMBAD type when one exists; otherwise it
+repeats the broad category (for example, `Supernova` for SIMBAD `SN*`).
+Stellar spectral type and galaxy morphology go in `classification_detail`.
+Candidate types keep their status, for example `Candidate supernova`.
+
+## Interpreting results
+
+An object-to-spectrum link means that the catalogue position falls inside the
+circular search region used for that ESO spectrum. It does not establish that:
+
+- the object was detected in the spectrum;
+- the object was the observer's intended target;
+- the object contributes significant flux;
+- the catalogue classification is complete or current; or
+- nearby SIMBAD entries are different physical sources.
+
+The `max(s_fov / 2, minimum radius)` cone is a simplified prototype
+footprint. A production system should validate `s_fov` by instrument and
+product type and use the full ESO `s_region` geometry where appropriate.
+
+A spectrum with no SIMBAD match is a valid result. It may reflect a small
+footprint, catalogue scope or coverage, or coordinate differences.
+
+The best object is a reproducible ranking of catalogue metadata, not proof of
+detection. The complete raw match list remains available for checking and
+later reprocessing.
+
+## Command reference
+
+### `run`
 
 A run with every option shown is:
 
@@ -307,14 +319,14 @@ eso-object-types run \
 
 | Parameter | Default | Meaning |
 |---|---:|---|
-| `--limit` | `50` | Number of reduced-spectrum rows requested from ESO ObsCore. This controls the input sample, not the number of catalog matches. |
+| `--limit` | `50` | Number of reduced-spectrum rows requested from ESO ObsCore. This controls the input sample, not the number of catalogue matches, and does not select from `input/`. |
 | `--min-radius-arcsec` | `1` | Minimum cone radius in arcseconds. The actual radius is the larger of this value and half of ESO's `s_fov`. |
 | `--simbad-batch-size` | `50000` | Maximum number of consolidated search positions uploaded in one SIMBAD request. Valid values are 1 to 200,000. |
 | `--simbad-alias-batch-size` | `10000` | Maximum number of uncached SIMBAD object identifiers uploaded in one alias request. |
 | `--retries` | `5` | Maximum attempts for each ESO or SIMBAD service call. Retries use `Retry-After` when supplied, otherwise exponential backoff with jitter. |
-| `--database` | `output/eso_object_types.sqlite` | SQLite database path. The database retains all runs and is the source of truth for reports. |
+| `--database` | `output/eso_object_types.sqlite` | Enrichment output database (not an input catalogue). It retains all runs and is the source of truth for reports. |
 | `--output-dir` | `output` | Parent directory for run-specific CSV exports and JSONL logs. |
-| `--target-keywords-db` | `input/targetkeywords_allp3spectra_20261014T162800Z.sqlite` in this checkout | Prepared TELTARG SQLite opened read-only. Its corrected J2000 positions become the primary search centres; ObsCore positions are the fallback. Stored with the run, so resumes reuse it. |
+| `--target-keywords-db` | `input/targetkeywords_allp3spectra_20261014T162800Z.sqlite` in this checkout | Prepared TELTARG SQLite, opened read-only. Its corrected J2000 positions become the primary search centres; ObsCore positions are the fallback. Stored with the run, so resumes reuse it. |
 | `--tap-only` | off | Ignore TELTARG and search at ObsCore `s_ra`/`s_dec` only (every row `position_source = tap`). Cannot be combined with `--target-keywords-db`. |
 | `--resume-run RUN_ID` | none | Resume the named run using its stored configuration. Completed batches are skipped and unfinished or failed batches are attempted again. |
 | `--eso-endpoint` | ESO public TAP URL | ESO ObsCore TAP endpoint. |
@@ -326,9 +338,17 @@ For example, process 5,000 ESO spectra with:
 eso-object-types run --limit 5000
 ```
 
-Larger runs may take substantial time, especially in crowded fields.
-Increase batch sizes cautiously and in accordance with the remote services'
-usage policies.
+Larger runs may take substantial time, especially in crowded fields. Increase
+batch sizes cautiously and in accordance with the remote services' usage
+policies. Use a fresh database for this SIMBAD-only version; databases from
+earlier two-catalogue runs are not supported.
+
+**Progress.** Messages show elapsed time for the current invocation. SIMBAD
+batch updates also show the percentage processed, stage elapsed time,
+estimated time remaining, and estimated stage finish in your local timezone.
+Estimates start after the first new batch and include retry delays; cached
+batches on resume do not contribute. Each stage is estimated separately
+because later stages depend on the query results.
 
 ### Resume a partial run
 
@@ -340,17 +360,16 @@ and resume only the unfinished work:
 eso-object-types run --resume-run 'RUN_ID'
 ```
 
-Replace `RUN_ID` with the recorded identifier. The stored configuration is
-authoritative when resuming. Other run options
-supplied on the resume command do not replace it.
-For a custom database, always include `--database /path/to/enrichment.sqlite`.
-The saved configuration includes `output_dir`; use the original launch directory
-if its paths are relative. A crash or interruption can leave the status
-`running`, and completed batches can still be reused. See the
-[recovery guide](docs/first_2m_run.md#diagnose-and-recover) before changing batch
-sizes or retrying a large run.
+The stored configuration is authoritative when resuming; other run options on
+the resume command do not replace it. For a custom database, always include
+`--database /path/to/enrichment.sqlite`. The saved configuration includes
+`output_dir`; use the original launch directory if its paths are relative. A
+crash or interruption can leave the status `running`, and completed batches
+can still be reused. See the
+[recovery guide](docs/first_2m_run.md#diagnose-and-recover) before changing
+batch sizes or retrying a large run.
 
-### Recreate reports
+### `report`
 
 Export the CSV files again for the latest database run:
 
@@ -358,13 +377,11 @@ Export the CSV files again for the latest database run:
 eso-object-types report
 ```
 
-This command rebuilds stored best-object results before exporting, so it writes
-to the database. It makes no ESO/SIMBAD queries. Stop the pipeline writer before
-using it for recovery. Run status is saved before CSV export; if export fails,
-the database can already say `completed`. Check the files and `run_finish` log
-event as well as the status.
-
-Report options are:
+This command rebuilds stored best-object results before exporting, so it
+writes to the database. It makes no ESO/SIMBAD queries. Stop the pipeline
+writer before using it for recovery. Run status is saved before CSV export; if
+export fails, the database can already say `completed`. Check the files and
+the `run_finish` log event as well as the status.
 
 | Parameter | Default | Meaning |
 |---|---:|---|
@@ -372,18 +389,86 @@ Report options are:
 | `--run-id RUN_ID` | latest run | Run to export. |
 | `--output-dir` | `output` | Parent directory for the recreated `output/<run_id>/` CSV directory. |
 
-## Outputs
+### `dashboard`
 
-### `output/eso_object_types.sqlite`
+Start the read-only spectrum monitor from the repository root and open
+<http://127.0.0.1:8765>:
 
-The complete relational database and source of truth. Its main tables are:
+```bash
+eso-object-types dashboard
+```
+
+| Parameter | Default | Meaning |
+|---|---:|---|
+| `--database` | `output/eso_object_types.sqlite` | Database to read. An absolute path works from any launch directory. |
+| `--port` | `8765` | Local port. |
+| `--expected-interval-hours` | none | Enable overdue warnings when no successful run has completed within this interval plus a two-hour grace period. Without it, the dashboard shows data age only. |
+
+The single page shows the latest run's health, results and classifications, an
+Aladin sky viewer, searchable spectrum results, filtered CSV downloads, and
+run/batch diagnostics, in light or dark themes. Aladin imagery requires
+internet access and WebGL; the rest remains usable without the sky viewer.
+
+- **Table.** SQL filters and pagination, 10 rows by default. Choose 50, 100 or
+  1,000 rows, or browse All in bounded batches of 1,000; CSV exports stream all
+  matching rows. Unchanged summaries, counts and sky layers are cached and
+  invalidated when the database or WAL changes. Substring searches and deep
+  pages can still be slow on large databases.
+- **Sky viewer.** Mellinger colour imagery in stereographic projection,
+  querying a padded region around the viewport as you pan or zoom. Coverage
+  uses lightly filled, category-coloured HEALPix cells, refining from order 5
+  to order 10 as you zoom. Auto and Coverage switch to clickable markers when a
+  narrow region contains at most 2,000 distinct positions; dense regions stay
+  as coverage until you zoom further. Explicit Points mode is capped at 5,000
+  markers. Coverage responses are capped at 12,000 occupied category cells by
+  reducing resolution. Cells contain spectrum centres, not footprints.
+  Individual source details appear below the viewer.
+- **Refresh and runs.** The view refreshes every 30 seconds and follows new
+  manual runs, but never runs the pipeline or queries ESO/SIMBAD. Historical
+  runs are selectable; the health strip always reports the latest run. Raw
+  catalogue metadata and candidate links reflect the current database; best
+  classifications are stored per run. Plots show the selected run, and
+  cumulative database totals are labelled separately.
+- **Limits.** `--expected-interval-hours` monitors freshness only; it does not
+  schedule ingestion. Service health reflects recorded calls, not live
+  availability or worker liveness. A future incremental pipeline will need a
+  cumulative results view. The dashboard never creates or migrates the
+  database. Stop the server with Ctrl+C.
+
+## Output reference
+
+```text
+output/
+├── eso_object_types.sqlite
+├── logs/<run_id>.jsonl
+└── <run_id>/
+    ├── run_summary.csv
+    ├── observation_best_objects.csv
+    ├── observation_best_object_members.csv
+    ├── observations.csv
+    ├── observation_objects.csv
+    ├── catalog_objects.csv
+    ├── catalog_object_aliases.csv
+    └── object_types.csv
+```
+
+### Services queried
+
+| Service | Role in this pipeline | Tables searched | Query method | Default input batch |
+|---|---|---|---|---:|
+| ESO | Supplies the reduced-spectrum sample and footprint metadata | `ivoa.ObsCore` | One synchronous ADQL query using `SELECT TOP <limit>` | `--limit`, default 50 |
+| SIMBAD | Supplies catalogue object names, alternate identifiers and object types | `basic`, `otypedef`, `ident` and uploaded tables | One spatial join, cached alias batches, and a name fallback | 50,000 positions; 10,000 alias objects |
+
+### `eso_object_types.sqlite`
+
+The complete relational database and source of truth:
 
 | Table | Contents |
 |---|---|
 | `pipeline_runs` | Run configuration, start and finish times, status, and summary |
 | `observations` | One row per ESO data product |
 | `run_observations` | ESO products included in each run |
-| `object_types` | Normalized type codes and labels, kept separate by catalog |
+| `object_types` | Normalised type codes and labels, kept separate by catalogue |
 | `catalog_objects` | Unique SIMBAD objects |
 | `catalog_object_aliases` | Cached alternate identifiers for SIMBAD objects |
 | `observation_objects` | Many-to-many object-to-spectrum links and separations |
@@ -391,124 +476,84 @@ The complete relational database and source of truth. Its main tables are:
 | `observation_best_object_members` | SIMBAD records supporting each selected object |
 | `service_calls` | Batch inputs, attempts, timings, status, and failures |
 
-### `output/<run_id>/observations.csv`
+### `run_summary.csv`
 
-One row per ESO spectrum in the run. Important columns include:
+A two-column summary of observation counts, unique search positions, matched
+and unmatched observations, catalogue objects, links, service calls, timings,
+counts by raw and best-object type, confidence counts, search-position source
+(`position_source.teltarg`, `position_source.tap`), alias-cache metrics, and an
+extrapolation to two million spectra.
+
+### `observation_best_objects.csv`
+
+One final result per ESO spectrum: the selected object name and key,
+`broad_category`, `subcategory`, `classification_detail`, `confidence`,
+`match_method`, `target_name_variant`, `separation_arcsec`,
+`normalized_separation`, candidate count, runner-up margin, supporting
+catalogues and raw catalogue types (see
+[Grades and labels](#grades-and-labels)). The final columns repeat the
+search-position provenance and TELTARG keywords from `observations.csv`.
+
+### `observation_best_object_members.csv`
+
+The SIMBAD records supporting the selected object. Join to
+`catalog_objects.csv` to inspect the original names, positions and types.
+
+### `observations.csv`
+
+One row per ESO spectrum in the run:
 
 - `eso_dp_id`: ESO data-product identifier;
 - `target_name`: target name recorded on the ESO product;
 - `ra_deg`, `dec_deg`: ESO ObsCore position (`s_ra`, `s_dec`);
 - `search_ra_deg`, `search_dec_deg`: cone centre actually searched;
-- `position_source`: `teltarg` when the TELTARG position was used, otherwise
-  `tap` (ObsCore fallback);
+- `position_source`: `teltarg` or `tap`;
 - `teltarg_status`, `teltarg_offset_arcsec`: TELTARG `coordinate_status` and
   distance from the ObsCore position, when TELTARG was used;
+- TELTARG keywords and flags (see [step 2](#2-choose-the-search-centre-and-radius));
+  NULL when there is no TELTARG row or with `--tap-only`;
 - `s_fov_deg`, `s_region`: spatial metadata returned by ESO;
-- `search_radius_deg`: circular radius actually used by the prototype;
+- `search_radius_deg`: circular radius actually used;
 - `instrument_name`: ESO instrument;
 - `access_url`: product access URL; and
-- `healpix_order10`: order-10 nested HEALPix index stored for future scaling.
+- `healpix_order10`: order-10 nested HEALPix index stored for scaling.
 
-Use this file to see which spectra were processed and which region was
-searched for each one.
+### `observation_objects.csv`
 
-### `output/<run_id>/catalog_objects.csv`
+The bridge between ESO spectra and catalogue objects: `eso_dp_id`, `catalog`,
+`catalog_object_id`, angular `separation_arcsec`, and the runs that first
+created and most recently confirmed the link. For a readable joined result,
+join `observations.csv` on `eso_dp_id` and `catalog_objects.csv` on both
+`catalog` and `catalog_object_id`.
 
-One row per unique catalog object linked to an observation in this run.
-Important columns are the source `catalog`, `catalog_object_id`,
-`preferred_name`, coordinates, and `primary_type_code`. Rows also include
-spectral type and galaxy morphology when available.
+### `catalog_objects.csv`
 
-Use this file to inspect the objects returned by SIMBAD.
+One row per unique catalogue object linked to an observation in this run:
+`catalog`, `catalog_object_id`, `preferred_name`, coordinates,
+`primary_type_code`, and spectral type and galaxy morphology when available.
 
-### `output/<run_id>/object_types.csv`
+### `catalog_object_aliases.csv`
 
-One row per distinct primary type used by the matched objects. SIMBAD provides
-a type code, readable label, and description.
+The cached alternate SIMBAD identifiers used for name matching, so that
+conversions such as Messier-to-NGC matches are auditable.
 
-Use this file to decode the classifications in `catalog_objects.csv`.
+### `object_types.csv`
 
-### `output/<run_id>/catalog_object_aliases.csv`
+One row per distinct primary type used by the matched objects: SIMBAD type
+code, readable label and description. Use it to decode `catalog_objects.csv`.
 
-The cached alternate SIMBAD identifiers used for target-name matching. This file makes naming conversions such as
-Messier-to-NGC matches auditable.
+### `logs/<run_id>.jsonl`
 
-### `output/<run_id>/observation_objects.csv`
+A structured audit log with the run configuration, batch identifiers,
+attempts, timings, row counts, retries, failures and final status. Use it for
+troubleshooting and resume checks.
 
-The bridge between ESO spectra and catalog objects. Each row records
-`eso_dp_id`, `catalog`, `catalog_object_id`, angular `separation_arcsec`, and
-the runs that first created and most recently confirmed the link.
+## Testing
 
-For a human-readable joined result:
-
-- join `observations.csv` on `eso_dp_id`; and
-- join `catalog_objects.csv` on both `catalog` and `catalog_object_id`.
-
-### `output/<run_id>/observation_best_objects.csv`
-
-One final result per ESO spectrum. Important columns include the selected
-object name and key, broad category, subcategory, classification detail,
-confidence, name-matching method, normalized separation, candidate count,
-supporting catalogs, and raw catalog types. The final columns repeat the
-search-position provenance from `observations.csv` (`position_source`,
-`teltarg_status`, `search_ra_deg`, `search_dec_deg`, `teltarg_offset_arcsec`).
-`run_summary.csv` counts them as `position_source.teltarg` and
-`position_source.tap`.
-
-The broad category is intentionally simple. More specific information remains
-in `subcategory`, `classification_detail`, and the raw catalog outputs.
-
-### `output/<run_id>/observation_best_object_members.csv`
-
-The SIMBAD records supporting the selected object. Join this file to
-`catalog_objects.csv` to inspect the original names, positions, and types used
-to create the selected result.
-
-### `output/<run_id>/run_summary.csv`
-
-A two-column summary of observation counts, unique search positions, matched
-and unmatched observations, catalog objects, links, service calls, timings,
-counts by raw and best-object type, confidence counts,
-alias-cache metrics, and an extrapolation to two million spectra.
-
-### `output/logs/<run_id>.jsonl`
-
-A structured audit log containing the run configuration, batch identifiers,
-attempts, timings, row counts, retries, failures, and final status. Use this
-for troubleshooting and resume checks.
-
-## Interpreting a match
-
-An object-to-spectrum link means that the catalog position falls inside the
-circular search region used for that ESO spectrum. It does not establish that:
-
-- the object was detected in the spectrum;
-- the object was the observer's intended target;
-- the object contributes significant flux;
-- the catalog classification is complete or current; or
-- nearby SIMBAD entries are different physical sources.
-
-The current `max(s_fov / 2, minimum radius)` cone is a simplified prototype
-footprint. A production system should validate `s_fov` by instrument and
-product type and use the full ESO `s_region` geometry where appropriate.
-
-A spectrum with no SIMBAD match is a valid result. It may reflect a
-small footprint, catalog scope or coverage, or coordinate differences.
-
-The best-object result is a reproducible ranking of catalog metadata, not proof
-that the selected object was detected in the spectrum. The complete raw match
-list remains available for checking and later reprocessing.
-
-## Explore and validate
-
-The notebook selects the latest run and shows service summaries, the one-row
-best-object results, category and confidence counts, matched names and raw
-types, archive-style filtering, unmatched spectra, integrity checks, and the
-two-million-spectrum estimate:
-
-```bash
-jupyter lab notebooks/interpret_outputs.ipynb
-```
+The notebook `notebooks/interpret_outputs.ipynb` selects the latest run and
+shows service summaries, best-object results, category and confidence counts,
+matched names and raw types, archive-style filtering, unmatched spectra,
+integrity checks, and the two-million-spectrum estimate.
 
 Run the offline test suite, which uses mock services:
 
@@ -522,7 +567,14 @@ Run the optional two-spectrum live test against ESO and SIMBAD:
 RUN_LIVE_TESTS=1 python -m pytest -m live -v
 ```
 
-The proposed production architecture, archive interface, operational plan,
-scientific validation, and open decisions have been moved to
-[docs/eso_archive_feature_plan.md](docs/eso_archive_feature_plan.md).
-For limitations of the current large trial, see [docs/scaling.md](docs/scaling.md).
+## Further documentation
+
+- [docs/first_2m_run.md](docs/first_2m_run.md): launch, diagnosis and recovery
+  for the two-million-spectrum trial.
+- [docs/scaling.md](docs/scaling.md): limitations of the current large trial.
+- [docs/eso_archive_feature_plan.md](docs/eso_archive_feature_plan.md):
+  proposed production architecture, archive interface, operations, scientific
+  validation and open decisions.
+- [input/README.md](input/README.md): the prepared TELTARG target database.
+- [AGENTS.md](AGENTS.md): instructions for developers and coding agents;
+  [CLAUDE.md](CLAUDE.md) points Claude to the same file.
