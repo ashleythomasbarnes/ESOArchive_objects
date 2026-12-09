@@ -150,3 +150,34 @@ def test_name_lookup_uploads_alternate_names_under_one_key() -> None:
     upload = calls[0]["targets"]
     assert list(upload["search_key"]) == ["name-1", "name-1"]
     assert list(upload["target_name"]) == ["STD", "eps Aqr"]
+
+
+def test_eso_fetch_requests_maxrec_equal_to_limit() -> None:
+    from eso_object_types.services import EsoClient
+
+    calls = []
+
+    class FakeResult:
+        def to_table(self) -> Table:
+            return Table(
+                names=(
+                    "dp_id", "obs_publisher_did", "target_name", "s_ra",
+                    "s_dec", "s_fov", "s_region", "instrument_name",
+                    "access_url",
+                ),
+                rows=[("ESO-A", "ivo://x", "T", 10.0, -20.0, 0.001, None,
+                       "UVES", None)],
+            )
+
+    class FakeService:
+        def search(self, query, maxrec=None):
+            calls.append((query, maxrec))
+            return FakeResult()
+
+    client = EsoClient.__new__(EsoClient)
+    client.service = FakeService()
+    observations = client.fetch_observations(50_000, 2.0)
+
+    assert len(observations) == 1
+    assert calls[0][1] == 50_000
+    assert "TOP 50000" in calls[0][0]

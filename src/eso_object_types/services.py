@@ -71,7 +71,11 @@ class EsoClient:
     def fetch_observations(
         self, limit: int, min_radius_arcsec: float
     ) -> list[Observation]:
-        table = self.service.search(build_eso_query(limit)).to_table()
+        # Without an explicit MAXREC the ESO TAP service truncates at its
+        # default (20,000 rows); its hard limit is far above a 2M sample.
+        table = self.service.search(
+            build_eso_query(limit), maxrec=limit
+        ).to_table()
         observations = []
         for row in table:
             ra_deg = float(row_value(row, "s_ra"))

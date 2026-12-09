@@ -104,7 +104,10 @@ if the process dies before the final `run_id:` print. Structured events append
 to `$ESO_OBJECTS_POC_DIR/logs/RUN_ID.jsonl`. CSVs go under
 `$ESO_OBJECTS_POC_DIR/RUN_ID/`.
 
-ESO retrieval is one synchronous request with no per-page progress. SIMBAD
+ESO retrieval is one synchronous request with no per-page progress. It sends
+`MAXREC` equal to `--limit`, because the ESO TAP default `MAXREC` is 20,000
+(hard limit 15M). Measured 2026-12-09: 2,000,000 rows in ~48 s and ~1.5 GB
+RSS; 2,498,381 spectra were eligible. SIMBAD
 stages report batch progress, elapsed time and stage ETA. The ETA starts after
 a new batch and excludes cached work from its timing sample. It does not
 estimate the whole pipeline. Check process activity and logs during quiet stages.
@@ -182,7 +185,7 @@ recovery design, not manual edits to completion records.
 
 | Symptom | Check and next action |
 | --- | --- |
-| ESO returned fewer rows than requested | Inspect `eso_failed`, warnings and errors. The code demands exactly `--limit`; synchronous retrieval has no explicit `MAXREC` or pagination. Distinguish truncation, timeout and insufficient eligible data. Investigate explicit limits/async or staged ingestion in `services.py` and `_fetch_eso`, without accepting a silently incomplete sample. |
+| ESO returned fewer rows than requested | Inspect `eso_failed`, warnings and errors. The code demands exactly `--limit` and sends `MAXREC=--limit`; there is no pagination. Exactly 20,000 rows means `MAXREC` was not applied. Distinguish truncation, timeout and insufficient eligible data. Investigate explicit limits/async or staged ingestion in `services.py` and `_fetch_eso`, without accepting a silently incomplete sample. |
 | SIMBAD timeout, rate limit or overflow | Find `simbad`, `simbad_name` or `simbad_alias` and the batch/error. Retries use numeric `Retry-After` or exponential backoff with jitter. Resume transient failures. Repeated payload/limit failures need TAP status inspection and possibly smaller batches in a fresh trial. Requesting the advertised result hard limit does not guarantee all matches fit. |
 | No name-fallback events | Fallback runs only after all positional batches succeed. Resolve positional failures first. Empty/generic names are intentionally skipped. |
 | Alias failures or changed confidence | Positional results may already be saved. Resume aliases and rebuild ranking; inspect `best_object_incomplete_aliases`. Incomplete confidence is not a final result. |
