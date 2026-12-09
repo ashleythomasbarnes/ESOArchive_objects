@@ -67,6 +67,14 @@ class Observation:
     position_source: str = "tap"
     teltarg_status: str | None = None
     teltarg_offset_arcsec: float | None = None
+    # TELTARG keywords from the prepared input; None when it has no row.
+    teltarg_targtrak: str | None = None
+    solar_system_tracking: bool | None = None
+    teltarg_targname: str | None = None
+    teltarg_targname_usable: bool | None = None
+    teltarg_object: str | None = None
+    teltarg_obj_sptype: str | None = None
+    teltarg_obj_mv: float | None = None
 
     def __post_init__(self) -> None:
         if self.search_ra_deg is None or self.search_dec_deg is None:
@@ -84,6 +92,8 @@ class SearchTarget:
     radius_deg: float
     observation_ids: tuple[str, ...]
     target_name: str | None = None
+    # Further names for the same SIMBAD name query (TELTARG OBJECT, TARG.NAME).
+    alternate_names: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

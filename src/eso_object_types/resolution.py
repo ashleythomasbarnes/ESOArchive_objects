@@ -17,7 +17,7 @@ from .taxonomy import (
 if TYPE_CHECKING:
     from .database import Database
 
-RANKING_VERSION = "v2"
+RANKING_VERSION = "v3"
 
 _GENERIC_NAMES = {
     "",
@@ -68,6 +68,35 @@ def target_name_variants(value: str | None) -> tuple[str | None, str | None]:
     if base in _GENERIC_NAMES or base == original:
         base = ""
     return original or None, base or None
+
+
+def target_name_candidates(
+    target_name: str | None,
+    teltarg_object: str | None = None,
+    teltarg_targname: str | None = None,
+    targname_usable: bool = False,
+) -> list[tuple[str, str]]:
+    """Distinct, non-generic names to try, as (source, text), ObsCore first."""
+    sources = [
+        ("target_name", target_name),
+        ("teltarg_object", teltarg_object),
+        ("teltarg_targname", teltarg_targname if targname_usable else None),
+    ]
+    seen: set[str] = set()
+    candidates = []
+    for source, value in sources:
+        original, _ = target_name_variants(value)
+        if original and original not in seen:
+            seen.add(original)
+            candidates.append((source, str(value).strip()))
+    return candidates
+
+
+def _row_value(row: Any, name: str) -> Any:
+    try:
+        return row[name]
+    except (KeyError, IndexError):
+        return None
 
 
 def _base_target_text(value: str | None) -> str | None:
@@ -136,6 +165,9 @@ def _resolve_observation(
     positional = [item for item in candidates if item.row["match_method"] == "position"]
     if positional:
         candidates = positional
+    solar_system = bool(_row_value(observation, "solar_system_tracking"))
+    if not candidates and solar_system:
+        return _solar_system_result(run_id, observation, 0), []
     if not candidates:
         return (
             BestObject(
@@ -163,25 +195,38 @@ def _resolve_observation(
         )
 
     target_name = observation["target_name"]
-    original_name, base_name = target_name_variants(target_name)
-    base_text = _base_target_text(target_name)
+    names = target_name_candidates(
+        target_name,
+        _row_value(observation, "teltarg_object"),
+        _row_value(observation, "teltarg_targname"),
+        bool(_row_value(observation, "teltarg_targname_usable")),
+    )
     radius_arcsec = float(observation["search_radius_deg"]) * 3600.0
     groups = [_RankedCandidate(candidate=item) for item in candidates]
 
     classifications: dict[str, Any] = {}
     for group in groups:
         all_names = group.candidate.names
-        if original_name and original_name in all_names:
-            group.name_level = 2
-            group.match_method = "target_name"
-            group.target_variant = str(target_name)
-        elif base_name and base_name in all_names:
-            group.name_level = 1
-            group.match_method = "target_name_base"
-            group.target_variant = base_text
+        # ObsCore target_name keeps its method names; TELTARG names are prefixed.
+        for source, text in names:
+            original_name, base_name = target_name_variants(text)
+            method = "target_name" if source == "target_name" else source
+            if original_name and original_name in all_names:
+                level, variant, suffix = 2, text, ""
+            elif base_name and base_name in all_names:
+                level, variant, suffix = 1, _base_target_text(text), "_base"
+            else:
+                continue
+            if level > group.name_level:
+                group.name_level = level
+                group.match_method = method + suffix
+                group.target_variant = variant
+            if level == 2:
+                break
         if group.candidate.row["match_method"] == "target_name_fallback":
             group.match_method = "target_name_fallback"
-            group.target_variant = str(target_name)
+            if group.target_variant is None:
+                group.target_variant = str(target_name)
         group.normalized_separation = (
             group.separation_arcsec / radius_arcsec
             if radius_arcsec > 0
@@ -200,6 +245,9 @@ def _resolve_observation(
         )
     )
     best = groups[0]
+    if solar_system and best.name_level == 0 and best.match_method == "position":
+        # Cone matches around a non-sidereal target are background objects.
+        return _solar_system_result(run_id, observation, len(groups)), []
     second = groups[1] if len(groups) > 1 else None
     runner_up_margin = (
         None
@@ -265,6 +313,34 @@ def _resolve_observation(
             taxonomy_version=TAXONOMY_VERSION,
         ),
         members,
+    )
+
+
+def _solar_system_result(
+    run_id: str, observation: Any, candidate_group_count: int
+) -> BestObject:
+    return BestObject(
+        run_id=run_id,
+        eso_dp_id=str(observation["eso_dp_id"]),
+        best_object_key=None,
+        best_object_name=None,
+        broad_category="Solar-system object",
+        subcategory=None,
+        classification_detail=(
+            f"TELTARG tracking {_row_value(observation, 'teltarg_targtrak')}"
+        ),
+        confidence="medium",
+        match_method="solar_system_tracking",
+        target_name_variant=None,
+        separation_arcsec=None,
+        normalized_separation=None,
+        candidate_group_count=candidate_group_count,
+        runner_up_margin=None,
+        supporting_catalogs=None,
+        raw_catalog_types=None,
+        alias_complete=True,
+        ranking_version=RANKING_VERSION,
+        taxonomy_version=TAXONOMY_VERSION,
     )
 
 

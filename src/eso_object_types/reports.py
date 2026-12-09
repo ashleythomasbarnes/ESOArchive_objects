@@ -260,7 +260,11 @@ def export_run(
         """,
         "observation_best_objects.csv": """
             SELECT o.target_name, bo.*, o.position_source, o.teltarg_status,
-                   o.search_ra_deg, o.search_dec_deg, o.teltarg_offset_arcsec
+                   o.search_ra_deg, o.search_dec_deg, o.teltarg_offset_arcsec,
+                   o.teltarg_targtrak, o.solar_system_tracking,
+                   o.teltarg_object, o.teltarg_targname,
+                   o.teltarg_targname_usable, o.teltarg_obj_sptype,
+                   o.teltarg_obj_mv
             FROM observation_best_objects AS bo
             JOIN observations AS o USING (eso_dp_id)
             WHERE bo.run_id = ?

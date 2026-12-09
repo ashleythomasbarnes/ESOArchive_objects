@@ -17,7 +17,8 @@ documentation when behaviour changes.
 - `input/prepare_target_database.py` is an independent, offline CSV-to-SQLite
   preparer. It must remain self-contained, without imports from or changes to
   the enrichment package.
-- The prepared target database only supplies search centres (`teltarg.py`), by
+- The prepared target database supplies search centres and target keywords
+  (`targtrak`, `targname`, `object`, `obj_sptype`, `obj_mv`; `teltarg.py`), by
   `dp_id` join. `--limit 2000000` still selects ESO ObsCore rows; it does not
   read two million rows from `input/`.
 - Preserve original inputs, existing databases, run directories and logs. Do not
@@ -25,7 +26,7 @@ documentation when behaviour changes.
   prepared database to diagnose an enrichment failure. The constructor rejects
   incompatible best-object schemas; use a fresh output database.
 - Some compatible SIMBAD-only columns are migrated by `Database`; the current
-  enrichment schema uses `PRAGMA user_version=4`. The independent input database
+  enrichment schema uses `PRAGMA user_version=5`. The independent input database
   uses its own conversion metadata, not that schema version.
 
 ## Setup and validation
@@ -53,10 +54,10 @@ tests; never point fixtures at the user's real output.
 | `src/eso_object_types/cli.py`, `models.py` | Commands, defaults, configuration validation. |
 | `services.py` | ESO/SIMBAD ADQL, TAP adapters, result mapping. |
 | `geometry.py` | Coordinate checks, cone radius, position consolidation, hashes, HEALPix. |
-| `teltarg.py` | Read-only TELTARG lookup; chooses TELTARG or ObsCore search centre. |
+| `teltarg.py` | Read-only TELTARG lookup; chooses TELTARG or ObsCore search centre; copies keywords and derives the Solar System and usable-TARG.NAME flags. |
 | `pipeline.py` | Stage order, retries, cached completion, resume, run status. |
 | `database.py` | Schema, transactions, upserts, alias cache, service-call records. |
-| `resolution.py`, `taxonomy.py` | Best-object ranking and classification, both currently `v2`. |
+| `resolution.py`, `taxonomy.py` | Best-object ranking (`v3`) and classification (`v2`). |
 | `reports.py` | Summary queries and CSV export. |
 | `logging_utils.py` | Appended JSONL audit log, elapsed time and stage ETA. |
 | `dashboard.py`, `dashboard_assets/` | Read-only local monitor and browser UI. |
@@ -83,6 +84,11 @@ metadata churn.
   It is fixed when the ESO sample is saved and reused on resume; runs saved
   before TELTARG support resume as TAP-only. A missing TELTARG file fails
   validation (exit 2) instead of falling back silently.
+- TELTARG keywords are stored on `observations` even without usable coordinates.
+  `solar_system_tracking` is 1 for `targtrak` `DIFFERENTIAL`/`OFF`.
+  `teltarg_targname_usable` is 0 for MOS instruments (`teltarg.MOS_INSTRUMENTS`)
+  and for any `targname` shared by several `object` values in the prepared
+  table. Never use `targname` as a target name when that flag is 0.
 - With `--tap-only`, search positions use ObsCore `s_ra`/`s_dec` as ICRS and a cone radius
   `max(s_fov/2, min_radius_arcsec/3600)` in degrees. Missing/invalid `s_fov`
   uses the minimum. `s_region` is stored but not used for matching. Consolidation
@@ -90,10 +96,15 @@ metadata churn.
 - Order: ESO, SIMBAD positions, target-name fallback if all positional batches
   succeeded, aliases, best-object rebuild, summary/status, CSV exports.
 - Fallback is a new online SIMBAD exact-identifier query of the original target
-  name for observations without positional matches. Skip blank/generic names.
+  name for observations without positional matches, plus distinct TELTARG
+  `object` and usable `targname` in the same upload row group (one batch per
+  observation; single-name batch hashes are unchanged). Skip blank/generic names.
   Preserve `match_method='target_name_fallback'`, actual separation and **low**
   confidence, including matches outside the cone. Positional candidates win.
-- Ranking preserves original-name and recognised base-name matching, normalized
+- Solar System tracking with no name-matched candidate yields `Solar-system
+  object`, `medium`, `match_method='solar_system_tracking'`, no best object.
+- Ranking preserves original-name and recognised base-name matching (ObsCore name
+  first, then `teltarg_object`/`teltarg_targname` methods), normalized
   separation, classification specificity and deterministic tie-breaks. Aliases
   are fetched in batches and cached per object. Preserve incomplete-alias flags.
 - Broad types with no finer subtype repeat the category (`SN*` -> `Supernova`);

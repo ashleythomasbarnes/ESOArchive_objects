@@ -17,6 +17,7 @@ from eso_object_types.models import (
 from eso_object_types.resolution import (
     normalize_name,
     rebuild_best_objects,
+    target_name_candidates,
     target_name_variants,
 )
 
@@ -559,7 +560,7 @@ def test_schema_v1_database_is_migrated_in_place(tmp_path) -> None:
             "morphological_type",
             "aliases_retrieved_at",
         } <= object_columns
-        assert database.connection.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert database.connection.execute("PRAGMA user_version").fetchone()[0] == 5
     finally:
         database.close()
 
@@ -584,5 +585,102 @@ def test_positional_candidate_wins_over_name_only_candidate(tmp_path) -> None:
         assert selected["match_method"] == "position"
         assert selected["confidence"] == "medium"
         assert database.connection.execute("SELECT count(*) FROM observation_objects").fetchone()[0] == 2
+    finally:
+        database.close()
+
+
+def star_object(object_id: str, name: str) -> CatalogObject:
+    return CatalogObject(
+        catalog="simbad",
+        catalog_object_id=object_id,
+        preferred_name=name,
+        ra_deg=10.0,
+        dec_deg=-20.0,
+        primary_type_code="*",
+        primary_type_label="Star",
+        primary_type_description="Star",
+        primary_type_path="*",
+    )
+
+
+def test_target_name_candidates_dedupe_and_respect_usable_flag() -> None:
+    assert target_name_candidates("SN2012hs", "SN 2012hs", "PSNJ09491471", True) == [
+        ("target_name", "SN2012hs"),
+        ("teltarg_targname", "PSNJ09491471"),
+    ]
+    assert target_name_candidates("STD", "STD", "eps Aqr", False) == [
+        ("target_name", "STD"),
+    ]
+    assert target_name_candidates("sky", None, " eps Aqr ", True) == [
+        ("teltarg_targname", "eps Aqr"),
+    ]
+
+
+def test_teltarg_target_name_matches_alias_when_usable(tmp_path) -> None:
+    from dataclasses import replace
+
+    database = Database(tmp_path / "test.sqlite")
+    try:
+        database.create_run("run-1", RunConfig())
+        database.save_observations("run-1", [replace(
+            observation("STD"), teltarg_object="STD", teltarg_targname="eps Aqr",
+            teltarg_targname_usable=True,
+        )])
+        save_catalog(
+            database, "simbad",
+            [star_object("near", "HD 1"), star_object("named", "* eps Aqr")],
+            [0.1, 0.9],
+        )
+        save_aliases(database, ["near", "named"], [
+            CatalogAlias("simbad", "near", "HD 1"),
+            CatalogAlias("simbad", "named", "* eps Aqr"),
+            CatalogAlias("simbad", "named", "eps Aqr"),
+        ])
+        row = best_row(database)
+        assert row["best_object_name"] == "* eps Aqr"
+        assert row["match_method"] == "teltarg_targname"
+        assert row["target_name_variant"] == "eps Aqr"
+        assert row["confidence"] == "high"
+
+        database.connection.execute(
+            "UPDATE observations SET teltarg_targname_usable = 0"
+        )
+        row = best_row(database)
+        assert row["best_object_name"] == "HD 1"
+        assert row["match_method"] == "position"
+    finally:
+        database.close()
+
+
+def test_solar_system_tracking_replaces_positional_match(tmp_path) -> None:
+    from dataclasses import replace
+
+    database = Database(tmp_path / "test.sqlite")
+    try:
+        database.create_run("run-1", RunConfig())
+        database.save_observations("run-1", [replace(
+            observation("Europa at 0430 UT"), teltarg_targtrak="DIFFERENTIAL",
+            solar_system_tracking=True,
+        )])
+        row = best_row(database)
+        assert row["broad_category"] == "Solar-system object"
+        assert row["match_method"] == "solar_system_tracking"
+        assert row["classification_detail"] == "TELTARG tracking DIFFERENTIAL"
+        assert row["best_object_key"] is None
+        assert row["confidence"] == "medium"
+
+        save_catalog(database, "simbad", [star_object("bg", "HD 2")], [0.5])
+        save_aliases(database, ["bg"], [CatalogAlias("simbad", "bg", "HD 2")])
+        row = best_row(database)
+        assert row["match_method"] == "solar_system_tracking"
+        assert row["candidate_group_count"] == 1
+
+        # A name match is kept, e.g. a pulsar observed with differential tracking.
+        database.connection.execute(
+            "UPDATE observations SET target_name = 'HD 2'"
+        )
+        row = best_row(database)
+        assert row["best_object_name"] == "HD 2"
+        assert row["match_method"] == "target_name"
     finally:
         database.close()

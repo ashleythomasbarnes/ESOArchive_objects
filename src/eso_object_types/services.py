@@ -211,8 +211,9 @@ class SimbadClient:
     def query_name_batch(self, targets: Sequence[SearchTarget]) -> BatchResult:
         upload = Table(
             rows=[
-                (target.search_key, target.target_name, target.ra_deg, target.dec_deg)
+                (target.search_key, name, target.ra_deg, target.dec_deg)
                 for target in targets
+                for name in (target.target_name, *target.alternate_names)
             ],
             names=("search_key", "target_name", "ra_deg", "dec_deg"),
         )

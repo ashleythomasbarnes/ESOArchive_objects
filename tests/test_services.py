@@ -130,3 +130,23 @@ def test_name_lookup_uploads_literal_identifiers() -> None:
     assert "A' name_%" not in query
     assert kwargs["targets"]["target_name"][0] == "A' name_%"
     assert kwargs["targets"]["ra_deg"][0] == 10.0
+
+
+def test_name_lookup_uploads_alternate_names_under_one_key() -> None:
+    from types import SimpleNamespace
+    from eso_object_types.services import SimbadClient
+
+    calls = []
+    client = SimbadClient.__new__(SimbadClient)
+    client.client = SimpleNamespace(
+        hardlimit=200000, query_tap=lambda query, **kwargs: calls.append(kwargs)
+    )
+    client.query_name_batch([
+        SearchTarget(
+            "name-1", 10.0, -20.0, 1 / 3600, ("ESO-A",), "STD",
+            alternate_names=("eps Aqr",),
+        )
+    ])
+    upload = calls[0]["targets"]
+    assert list(upload["search_key"]) == ["name-1", "name-1"]
+    assert list(upload["target_name"]) == ["STD", "eps Aqr"]

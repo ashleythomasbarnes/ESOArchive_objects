@@ -457,3 +457,82 @@ def test_teltarg_positions_are_primary_search_centres(tmp_path) -> None:
         assert exported["ESO-2"]["position_source"] == "tap"
     finally:
         database.close()
+
+
+def test_teltarg_keywords_reach_name_fallback_and_exports(tmp_path) -> None:
+    from test_teltarg import make_keyword_database
+
+    class KeywordSimbad(FakeSimbad):
+        name_targets = []
+
+        def query_batch(self, targets):
+            # Only the Solar System target has a (background) positional match.
+            return super().query_batch(
+                [t for t in targets if "ESO-0" in t.observation_ids]
+            )
+
+        def query_name_batch(self, targets):
+            type(self).name_targets.extend(targets)
+            return BatchResult((), ())
+
+    KeywordSimbad.name_targets = []
+    teltarg_path = tmp_path / "teltarg.sqlite"
+    make_keyword_database(
+        teltarg_path,
+        [
+            ("ESO-0", None, None, "missing_coordinates", "OFF", "Sun", "Sun", "", ""),
+            ("ESO-1", None, None, "missing_coordinates", "NORMAL", "eps Aqr",
+             "Target 1", "G0V", "5.67"),
+            ("ESO-2", None, None, "missing_coordinates", "NORMAL", "Field A",
+             "Target 2", "", ""),
+            ("OTHER", None, None, "missing_coordinates", "NORMAL", "Field A",
+             "Another target", "", ""),
+        ],
+    )
+    database = Database(tmp_path / "keywords.sqlite")
+    config = RunConfig(
+        limit=3, retries=1, output_dir=str(tmp_path / "output"),
+        target_keywords_db=str(teltarg_path),
+    )
+    try:
+        run_id, code, _ = Pipeline(
+            database, config, eso_factory=FakeEso, simbad_factory=KeywordSimbad,
+            sleep=lambda _: None,
+        ).run()
+        assert code == 0
+        names = {
+            target.observation_ids: (target.target_name, target.alternate_names)
+            for target in KeywordSimbad.name_targets
+        }
+        assert names == {
+            ("ESO-1",): ("Target 1", ("eps Aqr",)),
+            # A TARG.NAME shared with another OBJECT is a field name.
+            ("ESO-2",): ("Target 2", ()),
+        }
+        with (tmp_path / "output" / run_id / "observation_best_objects.csv").open(
+            newline="", encoding="utf-8"
+        ) as stream:
+            exported = {row["eso_dp_id"]: row for row in csv.DictReader(stream)}
+        assert exported["ESO-0"]["solar_system_tracking"] == "1"
+        assert exported["ESO-0"]["teltarg_targtrak"] == "OFF"
+        assert exported["ESO-0"]["broad_category"] == "Solar-system object"
+        assert exported["ESO-0"]["match_method"] == "solar_system_tracking"
+        assert exported["ESO-1"]["solar_system_tracking"] == "0"
+        assert exported["ESO-1"]["teltarg_targname"] == "eps Aqr"
+        assert exported["ESO-1"]["teltarg_targname_usable"] == "1"
+        assert exported["ESO-1"]["teltarg_obj_sptype"] == "G0V"
+        assert float(exported["ESO-1"]["teltarg_obj_mv"]) == 5.67
+        assert exported["ESO-2"]["teltarg_targname_usable"] == "0"
+    finally:
+        database.close()
+
+
+def test_single_name_fallback_batches_keep_their_hash() -> None:
+    # Value from the code before alternate names, so older runs still resume.
+    from eso_object_types.geometry import batch_hash
+    from eso_object_types.models import SearchTarget
+
+    target = SearchTarget("k", 10.0, -20.0, 1 / 3600, ("ESO-1",), "SN 2020abc")
+    assert batch_hash("simbad_name", [target]) == (
+        "1f31bb14882e81e6de03c3095dd7a4944f298e829256d42d69a36bfa11673ad8"
+    )

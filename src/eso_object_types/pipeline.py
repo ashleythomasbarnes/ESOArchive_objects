@@ -15,9 +15,9 @@ from .geometry import batch_hash, chunked, consolidate_search_targets
 from .logging_utils import BatchProgress, EventLogger
 from .models import BatchResult, Observation, RunConfig, SearchTarget
 from .reports import build_summary, export_run
-from .resolution import rebuild_best_objects, target_name_variants
+from .resolution import rebuild_best_objects, target_name_candidates
 from .services import EsoClient, SimbadClient
-from .teltarg import apply_teltarg, load_teltarg_positions
+from .teltarg import apply_teltarg, load_teltarg_records
 
 
 def new_run_id() -> str:
@@ -43,7 +43,18 @@ def observation_from_row(row: Any) -> Observation:
         position_source=row["position_source"],
         teltarg_status=row["teltarg_status"],
         teltarg_offset_arcsec=row["teltarg_offset_arcsec"],
+        teltarg_targtrak=row["teltarg_targtrak"],
+        solar_system_tracking=_optional_bool(row["solar_system_tracking"]),
+        teltarg_targname=row["teltarg_targname"],
+        teltarg_targname_usable=_optional_bool(row["teltarg_targname_usable"]),
+        teltarg_object=row["teltarg_object"],
+        teltarg_obj_sptype=row["teltarg_obj_sptype"],
+        teltarg_obj_mv=row["teltarg_obj_mv"],
     )
+
+
+def _optional_bool(value: Any) -> bool | None:
+    return None if value is None else bool(value)
 
 
 def retry_after_seconds(error: Exception) -> float | None:
@@ -149,23 +160,30 @@ class Pipeline:
                     f"{self.config.limit}"
                 )
             if self.config.target_keywords_db:
-                positions = load_teltarg_positions(
+                records = load_teltarg_records(
                     self.config.target_keywords_db,
                     (observation.eso_dp_id for observation in observations),
                 )
-                observations = apply_teltarg(observations, positions)
+                observations = apply_teltarg(observations, records)
                 teltarg_count = sum(
                     observation.position_source == "teltarg"
+                    for observation in observations
+                )
+                solar_count = sum(
+                    bool(observation.solar_system_tracking)
                     for observation in observations
                 )
                 logger.info(
                     "teltarg_applied",
                     (
                         f"Using TELTARG positions for {teltarg_count} observations; "
-                        f"{len(observations) - teltarg_count} fall back to ObsCore"
+                        f"{len(observations) - teltarg_count} fall back to ObsCore; "
+                        f"{solar_count} use Solar System tracking"
                     ),
                     teltarg_used=teltarg_count,
                     tap_fallback=len(observations) - teltarg_count,
+                    keyword_rows=len(records),
+                    solar_system_tracking=solar_count,
                 )
             elapsed = time.monotonic() - started
             self.database.complete_eso_call(
@@ -315,23 +333,32 @@ class Pipeline:
                 (run_id,),
             )
         }
-        grouped: dict[tuple[str, float, float, float], list[str]] = {}
+        grouped: dict[tuple[Any, ...], list[str]] = {}
         for observation in observations:
             if observation.eso_dp_id in positional_ids:
                 continue
-            original, _ = target_name_variants(observation.target_name)
-            if not original:
+            names = tuple(
+                text for _, text in target_name_candidates(
+                    observation.target_name, observation.teltarg_object,
+                    observation.teltarg_targname,
+                    bool(observation.teltarg_targname_usable),
+                )
+            )
+            if not names:
                 continue
+            # All names of one observation share a target, hence one batch.
             key = (
-                observation.target_name.strip(), observation.search_ra_deg,
-                observation.search_dec_deg, observation.search_radius_deg,
+                names[0], observation.search_ra_deg, observation.search_dec_deg,
+                observation.search_radius_deg, *names[1:],
             )
             grouped.setdefault(key, []).append(observation.eso_dp_id)
         targets = [
             SearchTarget(
+                # Single-name keys hash as before, so older runs still resume.
                 search_key=hashlib.sha256(json.dumps(key).encode()).hexdigest()[:32],
                 target_name=key[0], ra_deg=key[1], dec_deg=key[2], radius_deg=key[3],
                 observation_ids=tuple(sorted(grouped[key])),
+                alternate_names=tuple(key[4:]),
             )
             for key in sorted(grouped)
         ]

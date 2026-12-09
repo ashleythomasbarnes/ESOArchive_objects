@@ -46,6 +46,13 @@ CREATE TABLE IF NOT EXISTS observations (
     position_source TEXT NOT NULL DEFAULT 'tap',
     teltarg_status TEXT,
     teltarg_offset_arcsec REAL,
+    teltarg_targtrak TEXT,
+    solar_system_tracking INTEGER,
+    teltarg_targname TEXT,
+    teltarg_targname_usable INTEGER,
+    teltarg_object TEXT,
+    teltarg_obj_sptype TEXT,
+    teltarg_obj_mv REAL,
     updated_at TEXT NOT NULL
 );
 
@@ -187,6 +194,10 @@ def utc_now() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def _optional_int(value: bool | None) -> int | None:
+    return None if value is None else int(value)
+
+
 class Database:
     def __init__(self, path: str | Path):
         self.path = Path(path)
@@ -221,6 +232,13 @@ class Database:
                 "position_source": "TEXT NOT NULL DEFAULT 'tap'",
                 "teltarg_status": "TEXT",
                 "teltarg_offset_arcsec": "REAL",
+                "teltarg_targtrak": "TEXT",
+                "solar_system_tracking": "INTEGER",
+                "teltarg_targname": "TEXT",
+                "teltarg_targname_usable": "INTEGER",
+                "teltarg_object": "TEXT",
+                "teltarg_obj_sptype": "TEXT",
+                "teltarg_obj_mv": "REAL",
             },
             "observation_objects": {
                 "match_method": "TEXT NOT NULL DEFAULT 'position'",
@@ -251,7 +269,7 @@ class Database:
                 WHERE search_ra_deg IS NULL OR search_dec_deg IS NULL
                 """
             )
-        self.connection.execute("PRAGMA user_version = 4")
+        self.connection.execute("PRAGMA user_version = 5")
 
     def close(self) -> None:
         self.connection.close()
@@ -310,8 +328,12 @@ class Database:
                         s_fov_deg, s_region, search_radius_deg, instrument_name,
                         access_url, healpix_order10, search_ra_deg,
                         search_dec_deg, position_source, teltarg_status,
-                        teltarg_offset_arcsec, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        teltarg_offset_arcsec, teltarg_targtrak,
+                        solar_system_tracking, teltarg_targname,
+                        teltarg_targname_usable, teltarg_object,
+                        teltarg_obj_sptype, teltarg_obj_mv, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                              ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(eso_dp_id) DO UPDATE SET
                         obs_publisher_did = excluded.obs_publisher_did,
                         target_name = excluded.target_name,
@@ -328,6 +350,13 @@ class Database:
                         position_source = excluded.position_source,
                         teltarg_status = excluded.teltarg_status,
                         teltarg_offset_arcsec = excluded.teltarg_offset_arcsec,
+                        teltarg_targtrak = excluded.teltarg_targtrak,
+                        solar_system_tracking = excluded.solar_system_tracking,
+                        teltarg_targname = excluded.teltarg_targname,
+                        teltarg_targname_usable = excluded.teltarg_targname_usable,
+                        teltarg_object = excluded.teltarg_object,
+                        teltarg_obj_sptype = excluded.teltarg_obj_sptype,
+                        teltarg_obj_mv = excluded.teltarg_obj_mv,
                         updated_at = excluded.updated_at
                     """,
                     (
@@ -347,6 +376,13 @@ class Database:
                         observation.position_source,
                         observation.teltarg_status,
                         observation.teltarg_offset_arcsec,
+                        observation.teltarg_targtrak,
+                        _optional_int(observation.solar_system_tracking),
+                        observation.teltarg_targname,
+                        _optional_int(observation.teltarg_targname_usable),
+                        observation.teltarg_object,
+                        observation.teltarg_obj_sptype,
+                        observation.teltarg_obj_mv,
                         now,
                     ),
                 )

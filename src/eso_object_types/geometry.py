@@ -98,6 +98,11 @@ def batch_hash(service: str, targets: Sequence[SearchTarget]) -> str:
                 "radius": round(target.radius_deg, 12),
                 "observations": target.observation_ids,
                 **({"target_name": target.target_name} if target.target_name else {}),
+                **(
+                    {"alternate_names": list(target.alternate_names)}
+                    if target.alternate_names
+                    else {}
+                ),
             }
             for target in targets
         ],
