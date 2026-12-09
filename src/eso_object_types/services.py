@@ -279,13 +279,21 @@ def map_simbad_results(
         target = by_key.get(search_key)
         if target is None:
             continue
+        ra_deg = clean_float(row_value(row, "ra"))
+        dec_deg = clean_float(row_value(row, "dec"))
+        separation = clean_float(row_value(row, "separation_arcsec"))
+        if ra_deg is None or dec_deg is None or separation is None:
+            # Only a name lookup can return SIMBAD objects without a position
+            # (~73k, e.g. GRBs with no precise localisation). They are skipped
+            # for now; see "Known limitations" in docs/first_2m_run.md.
+            continue
         object_id = str(clean_value(row_value(row, "oid")))
         obj = CatalogObject(
             catalog="simbad",
             catalog_object_id=object_id,
             preferred_name=clean_value(row_value(row, "main_id")),
-            ra_deg=float(row_value(row, "ra")),
-            dec_deg=float(row_value(row, "dec")),
+            ra_deg=ra_deg,
+            dec_deg=dec_deg,
             primary_type_code=clean_value(row_value(row, "otype")),
             primary_type_label=clean_value(row_value(row, "label")),
             primary_type_description=clean_value(
@@ -301,7 +309,6 @@ def map_simbad_results(
             morphological_type=clean_value(row_value(row, "morph_type")),
         )
         objects[object_id] = obj
-        separation = float(row_value(row, "separation_arcsec"))
         for observation_id in target.observation_ids:
             key = (observation_id, object_id)
             matches[key] = ObjectMatch(

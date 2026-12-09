@@ -101,6 +101,8 @@ metadata churn.
   observation; single-name batch hashes are unchanged). Skip blank/generic names.
   Preserve `match_method='target_name_fallback'`, actual separation and **low**
   confidence, including matches outside the cone. Positional candidates win.
+  Name matches to SIMBAD objects without coordinates are skipped for now (see
+  "Known limitations" in `docs/first_2m_run.md`).
 - Solar System tracking with no name-matched candidate yields `Solar-system
   object`, `medium`, `match_method='solar_system_tracking'`, no best object.
 - Ranking preserves original-name and recognised base-name matching (ObsCore name

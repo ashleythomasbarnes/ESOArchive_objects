@@ -233,3 +233,23 @@ Review crowded/sparse fields, high/low-confidence matches and unmatched spectra.
 This validates a metadata-matching proof of concept, not source detection or
 authoritative instrument footprints. See [scaling.md](scaling.md) for remaining
 limits and [eso_archive_feature_plan.md](eso_archive_feature_plan.md) for proposals.
+
+## Known limitations
+
+Found in the first full run (`20261209T094532Z-08efc4`, 2026-12-09); revisit
+before treating the catalogue as final.
+
+- **Name matches to SIMBAD objects without a position are skipped.** SIMBAD
+  holds about 72,600 objects with no coordinates, mostly gamma-ray bursts
+  without a precise localisation (e.g. `GRB 211204A`). Only the target-name
+  fallback can return them. `catalog_objects.ra_deg/dec_deg` and
+  `observation_objects.separation_arcsec` are `NOT NULL`, so before the skip a
+  single such row failed its whole name batch. `map_simbad_results` now drops
+  these rows, so an ESO spectrum named after such an object (a GRB follow-up,
+  say) gets no type from them. Keeping them would need nullable position and
+  separation columns (a SQLite table rebuild), ranking that tolerates a missing
+  separation, and a dashboard sky view without coordinates.
+- **Non-ASCII SIMBAD values in BINARY VOTables.** Some `char` columns carry
+  UTF-8 (e.g. `sp_type` `O6IΠ`), which astropy refuses to decode.
+  `SimbadClient` retries such queries as TABLEDATA, sending `FORMAT` (honoured
+  by the IDIA mirror) and `RESPONSEFORMAT` (standard TAP 1.1).

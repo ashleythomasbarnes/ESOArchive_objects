@@ -103,6 +103,23 @@ def test_simbad_mapping_expands_consolidated_observations() -> None:
     assert all(match.match_method == "target_name_fallback" for match in fallback.matches)
 
 
+def test_name_matches_without_simbad_position_are_skipped() -> None:
+    names = ("search_key", "oid", "main_id", "ra", "dec", "otype", "separation_arcsec")
+    table = Table(
+        rows=[
+            ("q00000001", 100, "GRB 211204A", 0.0, 0.0, "gB", 0.0),
+            ("q00000002", 200, "Target", 11.0, -20.0, "Star", 0.5),
+        ],
+        names=names,
+        masked=True,
+    )
+    for column in ("ra", "dec", "separation_arcsec"):
+        table[column].mask[0] = True
+    result = map_simbad_results(targets(), table, match_method="target_name_fallback")
+    assert [obj.catalog_object_id for obj in result.objects] == ["200"]
+    assert [match.eso_dp_id for match in result.matches] == ["ESO-C"]
+
+
 def test_empty_catalog_results() -> None:
     for table in (None, Table()):
         result = map_simbad_results(targets(), table)
