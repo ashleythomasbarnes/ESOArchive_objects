@@ -41,6 +41,9 @@ function fillOptions(id, rows, title) {
 }
 const pct = (count, total) => !total || !count ? '0%' : count / total < 0.01 ? '<1%' : `${Math.round(count / total * 100)}%`;
 const plural = (n, one, many = `${one}s`) => `${fmt(n)} ${n === 1 ? one : many}`;
+const host = url => { if (!url) return 'unknown'; try { return new URL(url).host; } catch { return url; } };
+const runConfig = run => { try { return JSON.parse(run?.config_json || '{}'); } catch { return {}; } };
+const SERVICE_ENDPOINT = {eso:'eso_endpoint', simbad:'simbad_endpoint', simbad_name:'simbad_endpoint', simbad_alias:'simbad_endpoint'};
 function bars(id, rows, total, palette = null) {
   $(id).replaceChildren();
   if (!rows.length) { $(id).append(el('p','No results recorded yet.','muted')); return; }
@@ -68,7 +71,10 @@ function renderSnapshot(data) {
   $('run').replaceChildren(new Option('Latest run · follows updates','latest'),...data.history.map(row => new Option(`${row.run_id} · ${row.status}`,row.run_id)));
   if (selected && runChoice !== 'latest' && !data.history.some(row => row.run_id === selected.run_id)) $('run').append(new Option(`${selected.run_id} · ${selected.status}`,selected.run_id));
   $('run').value = runChoice;
+  const selectedConfig = runConfig(selected);
   $('scope').textContent = selected ? `Results: ${runChoice === 'latest' ? 'latest run' : 'historical run'} · ${selected.run_id}${s?.pending ? ` · ${fmt(s.pending)} pending classifications` : ''}` : 'No run results yet';
+  $('sources').textContent = selected ? `Sources: ESO ${host(selectedConfig.eso_endpoint)} · SIMBAD ${host(selectedConfig.simbad_endpoint)}` : '';
+  $('sources').title = selected ? `ESO TAP: ${selectedConfig.eso_endpoint || 'not recorded'}\nSIMBAD TAP: ${selectedConfig.simbad_endpoint || 'not recorded'}` : '';
   $('totals').textContent = `Database: ${fmt(data.totals.observations)} unique spectra · ${fmt(data.totals.catalog_objects)} catalogue objects · ${plural(data.totals.pipeline_runs,'run')}`;
   $('metrics').replaceChildren();
   const metricRows = [ ['Spectra processed',s?.observations,`Selected run · ${fmt(s?.unique_objects)} linked objects`],['Selected matches',s?.matches,s?.observations ? `${pct(s.matches,s.observations)} of processed spectra` : 'Selected run'],['Unmatched spectra',s?.unmatched,s?.solar_system ? `${fmt(s.solar_system)} Solar System tracking · ${fmt(s.unmatched - s.solar_system)} no catalogue match · ${fmt(s?.pending)} pending` : `${fmt(s?.pending)} pending · unmatched is a valid result`],['Retries',h.retries,'Latest run · additional service attempts'],['Failed batches',h.failed_batches,'Latest run · requires attention when nonzero'] ];
@@ -83,7 +89,9 @@ function renderSnapshot(data) {
     const state = calls.some(row => row.status === 'failed') ? 'Failed' : calls.some(row => row.status === 'running') ? 'Running' : calls.length ? 'Completed' : 'Not recorded';
     const node = el('div',undefined,'service'), top = el('div',undefined,'service-top');
     top.append(el('strong',label),chip(state,serviceColors));
-    node.append(top,el('div',`${plural(calls.length,'batch','batches')} · ${plural(calls.reduce((n,row) => n + row.attempt_count,0),'attempt')} · ${duration(calls.reduce((n,row) => n + (row.elapsed_seconds || 0),0))}`,'service-meta')); $('services').append(node);
+    node.append(top,el('div',`${plural(calls.length,'batch','batches')} · ${plural(calls.reduce((n,row) => n + row.attempt_count,0),'attempt')} · ${duration(calls.reduce((n,row) => n + (row.elapsed_seconds || 0),0))}`,'service-meta')); const endpoints = [...new Set(calls.map(row => row.endpoint).filter(Boolean))];
+    if (!endpoints.length && runConfig(latest)[SERVICE_ENDPOINT[service]]) endpoints.push(runConfig(latest)[SERVICE_ENDPOINT[service]]);
+    const source = el('div',endpoints.length ? endpoints.map(host).join(' + ') : 'endpoint not recorded','service-meta service-endpoint'); source.title = endpoints.join('\n'); node.append(source); $('services').append(node);
   }
   renderHistory(data.history);
   $('batches').replaceChildren();
@@ -165,7 +173,7 @@ async function showDetail(product) {
     const top=el('div',undefined,'detail-top'), close=el('button','Close'); close.addEventListener('click',()=>{container.hidden=true;selectedDetail=null; ++detailGeneration; renderSky();});
     top.append(el('strong',data.target_name || data.eso_dp_id),close);container.append(top);
     const dl=el('dl');
-    for(const [label,value] of [['Product',data.eso_dp_id],['Selected object',data.best_object_name || 'None'],['Classification',[data.broad_category,data.subcategory,data.classification_detail].filter(Boolean).join(' · ')],['Confidence',data.confidence],['Match method',data.match_method || 'Pending'],['Position',`${data.ra_deg.toFixed(6)}°, ${data.dec_deg.toFixed(6)}° (ICRS)`],['Search radius',`${(data.search_radius_deg*3600).toFixed(2)} arcsec`],['Candidates',data.candidate_group_count ?? 'Pending'],['Aliases',data.alias_complete == null ? 'Pending' : data.alias_complete ? 'Complete' : 'Incomplete'],['Versions',`${data.ranking_version || '—'} / ${data.taxonomy_version || '—'}`]]) {dl.append(el('dt',label),el('dd',String(value)));}
+    for(const [label,value] of [['Product',data.eso_dp_id],['Selected object',data.best_object_name || 'None'],['Classification',[data.broad_category,data.subcategory,data.classification_detail].filter(Boolean).join(' · ')],['Confidence',data.confidence],['Match method',data.match_method || 'Pending'],['Position',`${data.ra_deg.toFixed(6)}°, ${data.dec_deg.toFixed(6)}° (ICRS)`],['Search radius',`${(data.search_radius_deg*3600).toFixed(2)} arcsec`],['Candidates',data.candidate_group_count ?? 'Pending'],['Aliases',data.alias_complete == null ? 'Pending' : data.alias_complete ? 'Complete' : 'Incomplete'],['Versions',`${data.ranking_version || '—'} / ${data.taxonomy_version || '—'}`],['Sources',`ESO ${host(data.eso_endpoint)} · SIMBAD ${host(data.simbad_endpoint)}`]]) {dl.append(el('dt',label),el('dd',String(value)));}
     container.append(dl);
     if(data.candidates.length) container.append(el('p',`Nearest catalogue candidates (up to 50, current metadata): ${data.candidates.map(row=>`${row.preferred_name || 'Unnamed'} (${row.separation_arcsec.toFixed(2)}″)`).join('; ')}`,'muted'));
     if(data.coincident_products.length>1) container.append(el('p',`${fmt(data.coincident_count)} products at these coordinates (listed up to 50): ${data.coincident_products.join(', ')}`,'mono muted'));

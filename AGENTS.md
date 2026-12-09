@@ -120,6 +120,11 @@ metadata churn.
 - Completed service batches are skipped on resume; a new run does not reuse
   their completion markers. Alias data is cached across runs in a database.
   Raw observations/objects/links are shared across runs, not immutable snapshots.
+- Provenance: each `service_calls` row records the `endpoint` it queried
+  (additive column, NULL for older calls). Best-object results take their ESO
+  and SIMBAD endpoints from the run's `config_json`, which resume cannot change;
+  `observation_best_objects.csv`, the dashboard export and the spectrum detail
+  show them as `eso_endpoint`/`simbad_endpoint`.
 - Expected service failures produce `partial` and exit 2. Unexpected exceptions
   or interruption can leave `running` records. Check the real process and logs;
   the dashboard has no worker heartbeat. Never run two writers for the same run.

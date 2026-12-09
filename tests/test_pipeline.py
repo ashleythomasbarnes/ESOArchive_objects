@@ -536,3 +536,36 @@ def test_single_name_fallback_batches_keep_their_hash() -> None:
     assert batch_hash("simbad_name", [target]) == (
         "1f31bb14882e81e6de03c3095dd7a4944f298e829256d42d69a36bfa11673ad8"
     )
+
+
+def test_endpoints_are_recorded_per_call_and_exported(tmp_path) -> None:
+    import csv
+
+    FakeEso.calls = FakeSimbad.calls = 0
+    FakeSimbad.alias_calls = 0
+    database = Database(tmp_path / "prototype.sqlite")
+    config = RunConfig(
+        limit=3,
+        simbad_batch_size=2,
+        output_dir=str(tmp_path / "output"),
+        simbad_endpoint="https://mirror.example/simbad/sim-tap",
+    )
+    try:
+        run_id, code, _ = Pipeline(
+            database, config, eso_factory=FakeEso, simbad_factory=FakeSimbad,
+            sleep=lambda _: None, random_source=lambda: 0.0,
+        ).run()
+        assert code == 0
+        endpoints = dict(database.connection.execute(
+            "SELECT service, endpoint FROM service_calls WHERE run_id = ? GROUP BY service",
+            (run_id,),
+        ).fetchall())
+        assert endpoints["eso"] == config.eso_endpoint
+        assert endpoints["simbad"] == "https://mirror.example/simbad/sim-tap"
+        assert endpoints["simbad_alias"] == "https://mirror.example/simbad/sim-tap"
+        with (tmp_path / "output" / run_id / "observation_best_objects.csv").open() as stream:
+            rows = list(csv.DictReader(stream))
+        assert {row["simbad_endpoint"] for row in rows} == {"https://mirror.example/simbad/sim-tap"}
+        assert {row["eso_endpoint"] for row in rows} == {config.eso_endpoint}
+    finally:
+        database.close()

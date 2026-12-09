@@ -168,6 +168,7 @@ CREATE TABLE IF NOT EXISTS service_calls (
     elapsed_seconds REAL,
     error_type TEXT,
     error_message TEXT,
+    endpoint TEXT,
     PRIMARY KEY (run_id, service, batch_hash)
 );
 
@@ -246,6 +247,9 @@ class Database:
             "object_types": {
                 "type_path": "TEXT",
                 "type_is_candidate": "INTEGER",
+            },
+            "service_calls": {
+                "endpoint": "TEXT",
             },
             "catalog_objects": {
                 "spectral_type": "TEXT",
@@ -427,17 +431,19 @@ class Database:
         batch_hash: str,
         batch_number: int,
         input_count: int,
+        endpoint: str | None = None,
     ) -> None:
         with self.transaction() as connection:
             connection.execute(
                 """
                 INSERT INTO service_calls(
                     run_id, service, batch_hash, batch_number, input_count,
-                    attempt_count, status, started_at
-                ) VALUES (?, ?, ?, ?, ?, 0, 'running', ?)
+                    attempt_count, status, started_at, endpoint
+                ) VALUES (?, ?, ?, ?, ?, 0, 'running', ?, ?)
                 ON CONFLICT(run_id, service, batch_hash) DO UPDATE SET
                     status = 'running',
                     started_at = excluded.started_at,
+                    endpoint = excluded.endpoint,
                     finished_at = NULL,
                     elapsed_seconds = NULL,
                     error_type = NULL,
@@ -450,6 +456,7 @@ class Database:
                     batch_number,
                     input_count,
                     utc_now(),
+                    endpoint,
                 ),
             )
 

@@ -140,7 +140,8 @@ class Pipeline:
             return [observation_from_row(row) for row in existing], True
 
         self.database.start_service_call(
-            run_id, "eso", call_hash, batch_number=1, input_count=self.config.limit
+            run_id, "eso", call_hash, batch_number=1, input_count=self.config.limit,
+            endpoint=self.config.eso_endpoint,
         )
         started = time.monotonic()
         try:
@@ -255,6 +256,7 @@ class Pipeline:
                 call_hash,
                 batch_number=batch_number,
                 input_count=len(batch),
+                endpoint=endpoint,
             )
             started = time.monotonic()
             try:
@@ -431,6 +433,7 @@ class Pipeline:
                 call_hash,
                 batch_number=batch_number,
                 input_count=len(batch),
+                endpoint=self.config.simbad_endpoint,
             )
             started = time.monotonic()
             try:

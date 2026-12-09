@@ -31,13 +31,16 @@ REQUIRED = {
     "service_calls": {"run_id", "service", "status", "attempt_count", "elapsed_seconds", "error_type", "error_message", "batch_number", "input_count", "result_count", "started_at", "finished_at"},
 }
 JOIN = """FROM run_observations r JOIN observations o USING (eso_dp_id)
-LEFT JOIN observation_best_objects b ON b.run_id=r.run_id AND b.eso_dp_id=r.eso_dp_id"""
+LEFT JOIN observation_best_objects b ON b.run_id=r.run_id AND b.eso_dp_id=r.eso_dp_id
+JOIN pipeline_runs p ON p.run_id=r.run_id"""
 FIELDS = """o.eso_dp_id, o.target_name, o.instrument_name, o.ra_deg, o.dec_deg,
 o.search_radius_deg, o.access_url, b.best_object_name,
 COALESCE(b.broad_category, 'Pending') AS broad_category,
 COALESCE(b.confidence, 'pending') AS confidence, b.separation_arcsec,
 b.subcategory, b.classification_detail, b.match_method, b.candidate_group_count,
-b.alias_complete, b.ranking_version, b.taxonomy_version"""
+b.alias_complete, b.ranking_version, b.taxonomy_version,
+json_extract(p.config_json, '$.eso_endpoint') AS eso_endpoint,
+json_extract(p.config_json, '$.simbad_endpoint') AS simbad_endpoint"""
 # Optional so databases written before TELTARG support still open read-only.
 POSITION_FIELDS = "o.position_source, o.teltarg_offset_arcsec"
 LEGACY_POSITION_FIELDS = "'tap' AS position_source, NULL AS teltarg_offset_arcsec"

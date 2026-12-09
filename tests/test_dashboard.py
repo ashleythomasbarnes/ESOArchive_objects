@@ -316,3 +316,14 @@ def test_solar_system_tracking_is_counted_within_unmatched(database_path):
     stats = DashboardReader(database_path).snapshot('new')['stats']
     assert stats['unmatched'] == 2
     assert stats['solar_system'] == 1
+
+
+def test_results_carry_run_endpoints(database_path):
+    with sqlite3.connect(database_path) as c:
+        c.execute("""UPDATE pipeline_runs SET config_json='{"eso_endpoint": "https://eso.example/tap", "simbad_endpoint": "https://mirror.example/simbad/sim-tap"}' WHERE run_id='new'""")
+    reader = DashboardReader(database_path)
+    detail = reader.detail('new', 'ESO-000')
+    assert detail['simbad_endpoint'] == 'https://mirror.example/simbad/sim-tap'
+    assert detail['eso_endpoint'] == 'https://eso.example/tap'
+    header = next(reader.export_csv('new')).decode()
+    assert 'eso_endpoint' in header and 'simbad_endpoint' in header

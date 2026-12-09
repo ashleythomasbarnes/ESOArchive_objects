@@ -264,9 +264,13 @@ def export_run(
                    o.teltarg_targtrak, o.solar_system_tracking,
                    o.teltarg_object, o.teltarg_targname,
                    o.teltarg_targname_usable, o.teltarg_obj_sptype,
-                   o.teltarg_obj_mv
+                   o.teltarg_obj_mv,
+                   json_extract(p.config_json, '$.eso_endpoint') AS eso_endpoint,
+                   json_extract(p.config_json, '$.simbad_endpoint')
+                       AS simbad_endpoint
             FROM observation_best_objects AS bo
             JOIN observations AS o USING (eso_dp_id)
+            JOIN pipeline_runs AS p ON p.run_id = bo.run_id
             WHERE bo.run_id = ?
             ORDER BY bo.eso_dp_id
         """,
