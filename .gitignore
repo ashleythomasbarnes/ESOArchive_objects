@@ -5,4 +5,8 @@ __pycache__/
 output/
 
 .DS_Store
-.DS_Store
+*.egg-info/
+
+# Prepared input data: regenerate with input/prepare_target_database.py
+input/*.sqlite
+input/*.csv
