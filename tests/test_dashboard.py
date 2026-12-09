@@ -305,3 +305,14 @@ def test_position_source_is_shown_and_optional_for_older_databases(database_path
     legacy = reader.detail('new', 'ESO-000')
     assert legacy['position_source'] == 'tap'
     assert legacy['teltarg_offset_arcsec'] is None
+
+
+def test_solar_system_tracking_is_counted_within_unmatched(database_path):
+    with sqlite3.connect(database_path) as c:
+        c.execute('''INSERT INTO observation_best_objects (
+            run_id,eso_dp_id,best_object_key,broad_category,confidence,
+            match_method,candidate_group_count,alias_complete,ranking_version,taxonomy_version,updated_at
+            ) VALUES ('new','ESO-002',NULL,'Solar-system object','medium','solar_system_tracking',0,1,'3','2','now')''')
+    stats = DashboardReader(database_path).snapshot('new')['stats']
+    assert stats['unmatched'] == 2
+    assert stats['solar_system'] == 1

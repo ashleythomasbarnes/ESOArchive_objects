@@ -207,6 +207,7 @@ class DashboardReader:
             count = c.execute(f"""SELECT COUNT(*) AS observations,
                 SUM(b.best_object_key IS NOT NULL) AS matches,
                 SUM(b.eso_dp_id IS NOT NULL AND b.best_object_key IS NULL) AS unmatched,
+                SUM(b.best_object_key IS NULL AND b.match_method='solar_system_tracking') AS solar_system,
                 SUM(b.eso_dp_id IS NULL) AS pending {JOIN} WHERE r.run_id=?""", (rid,)).fetchone()
             stats = {key: value or 0 for key, value in dict(count).items()}
             stats["unique_objects"] = c.execute("""SELECT COUNT(*) FROM (SELECT DISTINCT oo.catalog,oo.catalog_object_id

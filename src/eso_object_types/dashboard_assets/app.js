@@ -39,13 +39,15 @@ function fillOptions(id, rows, title) {
   $(id).replaceChildren(new Option(title, ''), ...rows.map(row => new Option(`${row.label} (${fmt(row.count)})`, row.label)));
   if ([...$(id).options].some(option => option.value === previous)) $(id).value = previous;
 }
+const pct = (count, total) => !total || !count ? '0%' : count / total < 0.01 ? '<1%' : `${Math.round(count / total * 100)}%`;
+const plural = (n, one, many = `${one}s`) => `${fmt(n)} ${n === 1 ? one : many}`;
 function bars(id, rows, total, palette = null) {
   $(id).replaceChildren();
   if (!rows.length) { $(id).append(el('p','No results recorded yet.','muted')); return; }
   const max = Math.max(...rows.map(row => row.count), 1);
   for (const row of rows) {
     const node = el('div',undefined,'bar-row'), label = el('div',undefined,'bar-label');
-    label.append(palette ? chip(row.label,palette) : el('span',row.label), el('span',`${fmt(row.count)} · ${total ? Math.round(row.count / total * 100) : 0}%`,'mono muted'));
+    label.append(palette ? chip(row.label,palette) : el('span',row.label), el('span',`${fmt(row.count)} · ${pct(row.count,total)}`,'mono muted'));
     const svg = document.createElementNS('http://www.w3.org/2000/svg','svg');
     svg.setAttribute('viewBox','0 0 100 6'); svg.setAttribute('preserveAspectRatio','none'); svg.classList.add('bar-svg'); svg.setAttribute('aria-hidden','true');
     const rect = document.createElementNS(svg.namespaceURI,'rect'); rect.setAttribute('width', String(row.count / max * 100)); rect.setAttribute('height','6'); rect.setAttribute('fill',palette ? (palette[row.label] || color(row.label)) : 'var(--accent)'); svg.append(rect);
@@ -67,21 +69,21 @@ function renderSnapshot(data) {
   if (selected && runChoice !== 'latest' && !data.history.some(row => row.run_id === selected.run_id)) $('run').append(new Option(`${selected.run_id} · ${selected.status}`,selected.run_id));
   $('run').value = runChoice;
   $('scope').textContent = selected ? `Results: ${runChoice === 'latest' ? 'latest run' : 'historical run'} · ${selected.run_id}${s?.pending ? ` · ${fmt(s.pending)} pending classifications` : ''}` : 'No run results yet';
-  $('totals').textContent = `Database: ${fmt(data.totals.observations)} unique spectra · ${fmt(data.totals.catalog_objects)} catalogue objects · ${fmt(data.totals.pipeline_runs)} runs`;
+  $('totals').textContent = `Database: ${fmt(data.totals.observations)} unique spectra · ${fmt(data.totals.catalog_objects)} catalogue objects · ${plural(data.totals.pipeline_runs,'run')}`;
   $('metrics').replaceChildren();
-  const metricRows = [ ['Spectra processed',s?.observations,`Selected run · ${fmt(s?.unique_objects)} linked objects`],['Selected matches',s?.matches,s?.observations ? `${Math.round(s.matches / s.observations * 100)}% of processed spectra` : 'Selected run'],['Unmatched spectra',s?.unmatched,`${fmt(s?.pending)} pending · unmatched is a valid result`],['Retries',h.retries,'Latest run · additional service attempts'],['Failed batches',h.failed_batches,'Latest run · requires attention when nonzero'] ];
+  const metricRows = [ ['Spectra processed',s?.observations,`Selected run · ${fmt(s?.unique_objects)} linked objects`],['Selected matches',s?.matches,s?.observations ? `${pct(s.matches,s.observations)} of processed spectra` : 'Selected run'],['Unmatched spectra',s?.unmatched,s?.solar_system ? `${fmt(s.solar_system)} Solar System tracking · ${fmt(s.unmatched - s.solar_system)} no catalogue match · ${fmt(s?.pending)} pending` : `${fmt(s?.pending)} pending · unmatched is a valid result`],['Retries',h.retries,'Latest run · additional service attempts'],['Failed batches',h.failed_batches,'Latest run · requires attention when nonzero'] ];
   for (const [label,value,note] of metricRows) {
     const card = el('div',undefined,'metric'); card.append(el('div',label,'metric-label'),el('div',value == null ? '—' : fmt(value),'metric-value'),el('div',note,'metric-note')); $('metrics').append(card);
   }
   bars('categories',s?.categories || [],s?.observations,colors); bars('confidence-chart',s?.confidence || [],s?.observations,confidenceColors); bars('instruments-chart',s?.instruments || [],s?.observations);
   fillOptions('instrument',s?.instruments || [],'All instruments'); fillOptions('category',s?.categories || [],'All categories'); fillOptions('confidence',s?.confidence || [],'All confidence levels');
   $('services').replaceChildren();
-  for (const [service,label] of [['eso','ESO metadata'],['simbad','SIMBAD positions'],['simbad_alias','SIMBAD aliases']]) {
+  for (const [service,label] of [['eso','ESO metadata'],['simbad','SIMBAD positions'],['simbad_name','SIMBAD name fallback'],['simbad_alias','SIMBAD aliases']]) {
     const calls = h.calls.filter(row => row.service === service);
     const state = calls.some(row => row.status === 'failed') ? 'Failed' : calls.some(row => row.status === 'running') ? 'Running' : calls.length ? 'Completed' : 'Not recorded';
     const node = el('div',undefined,'service'), top = el('div',undefined,'service-top');
     top.append(el('strong',label),chip(state,serviceColors));
-    node.append(top,el('div',`${calls.length} batches · ${calls.reduce((n,row) => n + row.attempt_count,0)} attempts · ${duration(calls.reduce((n,row) => n + (row.elapsed_seconds || 0),0))}`,'service-meta')); $('services').append(node);
+    node.append(top,el('div',`${plural(calls.length,'batch','batches')} · ${plural(calls.reduce((n,row) => n + row.attempt_count,0),'attempt')} · ${duration(calls.reduce((n,row) => n + (row.elapsed_seconds || 0),0))}`,'service-meta')); $('services').append(node);
   }
   renderHistory(data.history);
   $('batches').replaceChildren();
