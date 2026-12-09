@@ -154,6 +154,35 @@ class SimbadClient:
             )
         self.client.server = parsed.netloc
 
+    def _query_tap(self, query: str, *, async_job: bool, **uploads: Table) -> Any:
+        try:
+            return self.client.query_tap(
+                query,
+                maxrec=self.client.hardlimit,
+                async_job=async_job,
+                **uploads,
+            )
+        except UnicodeDecodeError:
+            # SIMBAD holds a few non-ASCII values (e.g. sp_type 'O6IΠ') in
+            # columns the BINARY VOTable declares as ASCII char, which
+            # astropy refuses to decode. TABLEDATA is parsed as XML text and
+            # keeps them. The mirrors' TAP library honours FORMAT, while
+            # standard TAP 1.1 services read RESPONSEFORMAT, so send both.
+            tap = self.client.tap
+            options = {
+                "maxrec": self.client.hardlimit,
+                "uploads": uploads,
+                "FORMAT": "votable/td",
+                "RESPONSEFORMAT": "votable/td",
+            }
+            if async_job:
+                result = tap.run_async(
+                    query, execution_duration=self.client.timeout, **options
+                )
+            else:
+                result = tap.run_sync(query, **options)
+            return result.to_table()
+
     def query_batch(self, targets: Sequence[SearchTarget]) -> BatchResult:
         upload = Table(
             rows=[
@@ -168,9 +197,8 @@ class SimbadClient:
             names=("search_key", "ra_deg", "dec_deg", "radius_deg"),
             dtype=("U32", "f8", "f8", "f8"),
         )
-        table = self.client.query_tap(
+        table = self._query_tap(
             build_simbad_query(),
-            maxrec=self.client.hardlimit,
             async_job=len(targets) > 1_000,
             targets=upload,
         )
@@ -186,9 +214,8 @@ class SimbadClient:
             names=("oid",),
             dtype=("i8",),
         )
-        table = self.client.query_tap(
+        table = self._query_tap(
             build_simbad_alias_query(),
-            maxrec=self.client.hardlimit,
             async_job=len(object_ids) > 10_000,
             objects=upload,
         )
@@ -221,9 +248,8 @@ class SimbadClient:
             ],
             names=("search_key", "target_name", "ra_deg", "dec_deg"),
         )
-        table = self.client.query_tap(
+        table = self._query_tap(
             build_simbad_query(by_name=True),
-            maxrec=self.client.hardlimit,
             async_job=len(targets) > 1_000,
             targets=upload,
         )

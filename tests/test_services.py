@@ -152,6 +152,38 @@ def test_name_lookup_uploads_alternate_names_under_one_key() -> None:
     assert list(upload["target_name"]) == ["STD", "eps Aqr"]
 
 
+def test_simbad_falls_back_to_tabledata_on_non_ascii_char() -> None:
+    from types import SimpleNamespace
+    from eso_object_types.services import SimbadClient
+
+    def binary_query_tap(query, **kwargs):
+        raise UnicodeDecodeError("ascii", b"O6I\xce\xa0", 3, 4, "not ascii")
+
+    calls = []
+
+    def run_async(query, **kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(to_table=lambda: None)
+
+    client = SimbadClient.__new__(SimbadClient)
+    client.client = SimpleNamespace(
+        hardlimit=200000,
+        timeout=3600,
+        query_tap=binary_query_tap,
+        tap=SimpleNamespace(run_async=run_async),
+    )
+    targets = [
+        SearchTarget(f"k{i}", 10.0, -20.0, 1 / 3600, ("ESO-A",)) for i in range(1001)
+    ]
+    result = client.query_batch(targets)
+    assert result.objects == ()
+    (kwargs,) = calls
+    assert kwargs["FORMAT"] == "votable/td"
+    assert kwargs["RESPONSEFORMAT"] == "votable/td"
+    assert kwargs["maxrec"] == 200000
+    assert len(kwargs["uploads"]["targets"]) == 1001
+
+
 def test_eso_fetch_requests_maxrec_equal_to_limit() -> None:
     from eso_object_types.services import EsoClient
 
